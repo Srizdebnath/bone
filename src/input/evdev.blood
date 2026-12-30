@@ -1,0 +1,266 @@
+// Bone Input System — Linux evdev 64-bit Event Decoder (FR-INP-003, FR-INP-004)
+// Decodes little-endian 24-byte Linux `struct input_event` records into Bone InputEvents.
+// Reuses KeyCode, MouseButton, InputEvent (src/core/services.blood) and BoneError (src/core/errors.blood).
+
+pub const EVDEV_EVENT_SIZE: u64 = 24
+
+pub const EVDEV_TYPE_SYN: u16 = 0
+pub const EVDEV_TYPE_KEY: u16 = 1
+pub const EVDEV_TYPE_REL: u16 = 2
+pub const EVDEV_TYPE_ABS: u16 = 3
+
+pub const EVDEV_KEY_ESC: u16 = 1
+pub const EVDEV_KEY_Q: u16 = 16
+pub const EVDEV_KEY_W: u16 = 17
+pub const EVDEV_KEY_E: u16 = 18
+pub const EVDEV_KEY_ENTER: u16 = 28
+pub const EVDEV_KEY_A: u16 = 30
+pub const EVDEV_KEY_S: u16 = 31
+pub const EVDEV_KEY_D: u16 = 32
+pub const EVDEV_KEY_SPACE: u16 = 57
+pub const EVDEV_KEY_UP: u16 = 103
+pub const EVDEV_KEY_LEFT: u16 = 105
+pub const EVDEV_KEY_RIGHT: u16 = 106
+pub const EVDEV_KEY_DOWN: u16 = 108
+
+pub const EVDEV_BTN_LEFT: u16 = 272
+pub const EVDEV_BTN_RIGHT: u16 = 273
+pub const EVDEV_BTN_MIDDLE: u16 = 274
+
+pub const EVDEV_BTN_SOUTH: u16 = 304
+pub const EVDEV_BTN_THUMBR: u16 = 318
+
+pub const EVDEV_REL_X: u16 = 0
+pub const EVDEV_REL_Y: u16 = 1
+pub const EVDEV_REL_HWHEEL: u16 = 6
+pub const EVDEV_REL_WHEEL: u16 = 8
+
+pub const EVDEV_ABS_X: u16 = 0
+pub const EVDEV_ABS_Y: u16 = 1
+pub const EVDEV_ABS_RX: u16 = 3
+pub const EVDEV_ABS_RY: u16 = 4
+
+pub const EVDEV_DEFAULT_AXIS_MIN: i32 = -32768
+pub const EVDEV_DEFAULT_AXIS_MAX: i32 = 32767
+
+/// Decoded Linux 64-bit `struct input_event` (24 bytes, little-endian).
+@derive(Copy, Eq)
+pub struct EvdevRawEvent {
+    pub tv_sec: i64
+    pub tv_usec: i64
+    pub ev_type: u16
+    pub code: u16
+    pub value: i32
+}
+
+@overflow(wrap)
+fn evdev_read_u16_le(bytes: Vec<u8>, offset: u64) -> u16 {
+    let b0: u16 = bytes[offset].to_u16()
+    let b1: u16 = bytes[offset + 1].to_u16()
+    b0 | (b1 << 8)
+}
+
+@overflow(wrap)
+fn evdev_read_u32_le(bytes: Vec<u8>, offset: u64) -> u32 {
+    let b0: u32 = bytes[offset].to_u32()
+    let b1: u32 = bytes[offset + 1].to_u32()
+    let b2: u32 = bytes[offset + 2].to_u32()
+    let b3: u32 = bytes[offset + 3].to_u32()
+    b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+fn evdev_read_i32_le(bytes: Vec<u8>, offset: u64) -> i32 {
+    let u = evdev_read_u32_le(bytes, offset)
+    u.to_i32()
+}
+
+@overflow(wrap)
+fn evdev_read_i64_le(bytes: Vec<u8>, offset: u64) -> i64 {
+    let lo: u64 = evdev_read_u32_le(bytes, offset).to_u64()
+    let hi: u64 = evdev_read_u32_le(bytes, offset + 4).to_u64()
+    let u: u64 = lo | (hi << 32)
+    u.to_i64()
+}
+
+fn evdev_decode_raw_at(bytes: Vec<u8>, offset: u64) -> EvdevRawEvent {
+    let tv_sec = evdev_read_i64_le(bytes, offset)
+    let tv_usec = evdev_read_i64_le(bytes, offset + 8)
+    let ev_type = evdev_read_u16_le(bytes, offset + 16)
+    let code = evdev_read_u16_le(bytes, offset + 18)
+    let value = evdev_read_i32_le(bytes, offset + 20)
+    EvdevRawEvent {
+        tv_sec: tv_sec
+        tv_usec: tv_usec
+        ev_type: ev_type
+        code: code
+        value: value
+    }
+}
+
+/// Decodes a single 24-byte little-endian Linux 64-bit `struct input_event`.
+/// Rejects buffers shorter than 24 bytes with a typed InvalidArgument error.
+pub fn evdev_decode_raw(bytes: Vec<u8>) -> Result<EvdevRawEvent, BoneError> {
+    if (bytes.len() < EVDEV_EVENT_SIZE) {
+        return .Err(bone_error_at(.InvalidArgument, "evdev", "input_event buffer shorter than 24 bytes", bytes.len()))
+    }
+    .Ok(evdev_decode_raw_at(bytes, 0))
+}
+
+/// Maps a Linux `KEY_*` scancode to a normalized Bone `KeyCode`.
+pub fn evdev_map_key(code: u16) -> KeyCode {
+    if (code == EVDEV_KEY_ESC) {
+        .Escape
+    } else if (code == EVDEV_KEY_SPACE) {
+        .Space
+    } else if (code == EVDEV_KEY_ENTER) {
+        .Enter
+    } else if (code == EVDEV_KEY_UP) {
+        .Up
+    } else if (code == EVDEV_KEY_DOWN) {
+        .Down
+    } else if (code == EVDEV_KEY_LEFT) {
+        .Left
+    } else if (code == EVDEV_KEY_RIGHT) {
+        .Right
+    } else if (code == EVDEV_KEY_W) {
+        .W
+    } else if (code == EVDEV_KEY_A) {
+        .A
+    } else if (code == EVDEV_KEY_S) {
+        .S
+    } else if (code == EVDEV_KEY_D) {
+        .D
+    } else if (code == EVDEV_KEY_Q) {
+        .Q
+    } else if (code == EVDEV_KEY_E) {
+        .E
+    } else {
+        .Unknown
+    }
+}
+
+/// Maps an arbitrary Linux `ABS_*` axis value in `[min_val, max_val]` to `[-1.0, 1.0]`.
+/// Returns `0.0` for degenerate ranges where `max_val <= min_val` and clamps out-of-range inputs.
+pub fn evdev_normalize_axis(raw: i32, min_val: i32, max_val: i32) -> f32 {
+    if (max_val <= min_val) {
+        return 0.0
+    }
+    let span: f64 = max_val.to_f64() - min_val.to_f64()
+    let norm: f64 = ((raw.to_f64() - min_val.to_f64()) / span) * 2.0 - 1.0
+    if (norm < -1.0) {
+        -1.0
+    } else if (norm > 1.0) {
+        1.0
+    } else {
+        norm.to_f32()
+    }
+}
+
+fn evdev_map_mouse_button(code: u16) -> Option<MouseButton> {
+    if (code == EVDEV_BTN_LEFT) {
+        .Some(.Left)
+    } else if (code == EVDEV_BTN_RIGHT) {
+        .Some(.Right)
+    } else if (code == EVDEV_BTN_MIDDLE) {
+        .Some(.Middle)
+    } else {
+        .None
+    }
+}
+
+fn evdev_map_abs_axis(code: u16) -> Option<u8> {
+    if (code == EVDEV_ABS_X) {
+        .Some(0)
+    } else if (code == EVDEV_ABS_Y) {
+        .Some(1)
+    } else if (code == EVDEV_ABS_RX) {
+        .Some(2)
+    } else if (code == EVDEV_ABS_RY) {
+        .Some(3)
+    } else {
+        .None
+    }
+}
+
+fn evdev_map_key_event(code: u16, value: i32, pad_index: u8) -> Option<InputEvent> {
+    match evdev_map_mouse_button(code) {
+        .Some(btn) => {
+            if (value == 0) {
+                return .Some(.MouseButtonUp(btn))
+            }
+            return .Some(.MouseButtonDown(btn))
+        }
+        .None => {}
+    }
+    if (code >= EVDEV_BTN_SOUTH && code <= EVDEV_BTN_THUMBR) {
+        let btn_index: u8 = (code - EVDEV_BTN_SOUTH).to_u8()
+        let pressed = value != 0
+        return .Some(.GamepadButton(pad_index, btn_index, pressed))
+    }
+    let key = evdev_map_key(code)
+    match key {
+        .Unknown => .None
+        _ => {
+            if (value == 0) {
+                .Some(.KeyUp(key))
+            } else {
+                .Some(.KeyDown(key))
+            }
+        }
+    }
+}
+
+fn evdev_map_rel_event(code: u16, value: i32) -> Option<InputEvent> {
+    if (code == EVDEV_REL_X) {
+        .Some(.MouseMove(value.to_f32(), 0.0))
+    } else if (code == EVDEV_REL_Y) {
+        .Some(.MouseMove(0.0, value.to_f32()))
+    } else if (code == EVDEV_REL_WHEEL) {
+        .Some(.MouseScroll(0.0, value.to_f32()))
+    } else if (code == EVDEV_REL_HWHEEL) {
+        .Some(.MouseScroll(value.to_f32(), 0.0))
+    } else {
+        .None
+    }
+}
+
+/// Converts a decoded Linux evdev event into a normalized Bone `InputEvent`, if supported.
+/// Handles `EV_KEY` (keys, mouse buttons, `BTN_SOUTH`..`BTN_THUMBR`), `EV_REL` (`REL_X/Y/WHEEL/HWHEEL`),
+/// and `EV_ABS` (`ABS_X/Y/RX/RY` normalized across `[-32768, 32767]`).
+pub fn evdev_to_input_event(raw: EvdevRawEvent, pad_index: u8) -> Option<InputEvent> {
+    if (raw.ev_type == EVDEV_TYPE_KEY) {
+        evdev_map_key_event(raw.code, raw.value, pad_index)
+    } else if (raw.ev_type == EVDEV_TYPE_REL) {
+        evdev_map_rel_event(raw.code, raw.value)
+    } else if (raw.ev_type == EVDEV_TYPE_ABS) {
+        match evdev_map_abs_axis(raw.code) {
+            .Some(axis_idx) => {
+                let norm = evdev_normalize_axis(raw.value, EVDEV_DEFAULT_AXIS_MIN, EVDEV_DEFAULT_AXIS_MAX)
+                .Some(.GamepadAxis(pad_index, axis_idx, norm))
+            }
+            .None => .None
+        }
+    } else {
+        .None
+    }
+}
+
+/// Decodes a packed buffer of 24-byte Linux `struct input_event` records into normalized `InputEvent`s.
+/// Rejects buffers whose byte length is not a multiple of 24.
+pub fn evdev_decode_batch(bytes: Vec<u8>, pad_index: u8) -> Result<Vec<InputEvent>, BoneError> {
+    let total = bytes.len()
+    if (total % EVDEV_EVENT_SIZE != 0) {
+        return .Err(bone_error_at(.InvalidArgument, "evdev", "batch buffer length is not a multiple of 24 bytes", total))
+    }
+    let out: Vec<InputEvent> = []
+    let offset: u64 = 0
+    while (offset < total) {
+        let raw = evdev_decode_raw_at(bytes, offset)
+        match evdev_to_input_event(raw, pad_index) {
+            .Some(ev) => out.push(ev)
+            .None => {}
+        }
+        offset += EVDEV_EVENT_SIZE
+    }
+    .Ok(out)
+}
