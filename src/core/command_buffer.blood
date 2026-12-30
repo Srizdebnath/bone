@@ -1,0 +1,137 @@
+// Bone Core — Deferred Structural Command Buffer (ADR-001 §3)
+// Buffers structural scene mutations and flushes them deterministically at sync points.
+
+/// A single deferred structural mutation queued against a Scene.
+pub enum SceneCommand {
+    Spawn { name: str, tag: str, transform: Transform }
+    Destroy { target: Handle }
+    SetActive { target: Handle, active: bool }
+    Reparent { child: Handle, new_parent: Handle }
+}
+
+/// FIFO queue of deferred structural commands.
+pub struct CommandBuffer {
+    pub commands: Vec<SceneCommand>
+}
+
+/// Deterministic summary produced when flushing a CommandBuffer into a Scene.
+pub struct FlushReport {
+    pub executed: u32
+    pub failed: u32
+    pub spawned_handles: Vec<Handle>
+    pub errors: Vec<BoneError>
+}
+
+/// Creates an empty CommandBuffer.
+pub fn command_buffer_new() -> CommandBuffer {
+    CommandBuffer {
+        commands: []
+    }
+}
+
+/// Returns the number of queued commands.
+pub fn command_buffer_len(cb: CommandBuffer) -> u64 {
+    cb.commands.len()
+}
+
+/// Returns true if no commands are queued.
+pub fn command_buffer_is_empty(cb: CommandBuffer) -> bool {
+    cb.commands.len() == 0
+}
+
+/// Discards all queued commands without executing them.
+pub fn command_buffer_clear(mut cb: CommandBuffer) {
+    cb.commands = []
+}
+
+/// Queues a deferred Spawn with default empty tag and identity Transform.
+pub fn command_buffer_spawn(mut cb: CommandBuffer, name: str) {
+    command_buffer_spawn_full(mut cb, name, "", transform_identity())
+}
+
+/// Queues a deferred Spawn with explicit tag and Transform.
+pub fn command_buffer_spawn_full(
+    mut cb: CommandBuffer
+    name: str
+    tag: str
+    transform: Transform
+) {
+    cb.commands.push(.Spawn {
+        name: name.clone()
+        tag: tag.clone()
+        transform: transform
+    })
+}
+
+/// Queues a deferred Destroy for the target handle.
+pub fn command_buffer_destroy(mut cb: CommandBuffer, target: Handle) {
+    cb.commands.push(.Destroy { target: target })
+}
+
+/// Queues a deferred SetActive mutation for the target handle.
+pub fn command_buffer_set_active(mut cb: CommandBuffer, target: Handle, active: bool) {
+    cb.commands.push(.SetActive { target: target, active: active })
+}
+
+/// Queues a deferred Reparent mutation.
+pub fn command_buffer_reparent(mut cb: CommandBuffer, child: Handle, new_parent: Handle) {
+    cb.commands.push(.Reparent { child: child, new_parent: new_parent })
+}
+
+/// Flushes all queued commands into the Scene in deterministic FIFO order and clears the buffer.
+pub fn command_buffer_flush(mut cb: CommandBuffer, mut scene: Scene) -> FlushReport {
+    let executed: u32 = 0
+    let failed: u32 = 0
+    let spawned: Vec<Handle> = []
+    let errors: Vec<BoneError> = []
+    let n: u64 = cb.commands.len()
+
+    for i in 0..n {
+        let cmd = cb.commands[i]
+        match (cmd) {
+            .Spawn { name, tag, transform } => {
+                let h: Handle = scene_spawn_with_transform(mut scene, name, tag, transform)
+                spawned.push(h)
+                executed += 1
+            }
+            .Destroy { target } => {
+                let res = scene_destroy(mut scene, target)
+                match (res) {
+                    .Ok(_) => { executed += 1 }
+                    .Err(e) => {
+                        failed += 1
+                        errors.push(e)
+                    }
+                }
+            }
+            .SetActive { target, active } => {
+                let res = scene_set_active(mut scene, target, active)
+                match (res) {
+                    .Ok(_) => { executed += 1 }
+                    .Err(e) => {
+                        failed += 1
+                        errors.push(e)
+                    }
+                }
+            }
+            .Reparent { child, new_parent } => {
+                let res = scene_reparent(mut scene, child, new_parent)
+                match (res) {
+                    .Ok(_) => { executed += 1 }
+                    .Err(e) => {
+                        failed += 1
+                        errors.push(e)
+                    }
+                }
+            }
+        }
+    }
+
+    cb.commands = []
+    FlushReport {
+        executed: executed
+        failed: failed
+        spawned_handles: spawned
+        errors: errors
+    }
+}
