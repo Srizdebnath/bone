@@ -1,0 +1,222 @@
+// Bone WP-21 Unit Tests — glTF 2.0 / GLB Binary Container Parser & Validator
+
+@overflow(wrap)
+fn glb_test_push_u32_le(mut out: Vec<u8>, v: u32) {
+    out.push((v & 255).to_u8())
+    out.push(((v >> 8) & 255).to_u8())
+    out.push(((v >> 16) & 255).to_u8())
+    out.push(((v >> 24) & 255).to_u8())
+}
+
+fn glb_test_push_str(mut out: Vec<u8>, text: str) {
+    let n: u64 = text.len()
+    for i in 0..n {
+        out.push(text.byte(i))
+    }
+}
+
+fn glb_test_build(json_text: str, bin_data: Vec<u8>, include_bin: bool) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let json_len: u64 = json_text.len()
+    let bin_len: u64 = if (include_bin) { bin_data.len() } else { 0 }
+    let total_len: u64 = 12 + 8 + json_len + (if (include_bin) { 8 + bin_len } else { 0 })
+    glb_test_push_u32_le(mut out, GLB_MAGIC)
+    glb_test_push_u32_le(mut out, GLB_VERSION)
+    glb_test_push_u32_le(mut out, total_len.to_u32())
+    glb_test_push_u32_le(mut out, json_len.to_u32())
+    glb_test_push_u32_le(mut out, GLB_CHUNK_TYPE_JSON)
+    glb_test_push_str(mut out, json_text)
+    if (include_bin) {
+        glb_test_push_u32_le(mut out, bin_len.to_u32())
+        glb_test_push_u32_le(mut out, GLB_CHUNK_TYPE_BIN)
+        for i in 0..bin_len {
+            out.push(bin_data[i])
+        }
+    }
+    out
+}
+
+test "glb decode valid container with JSON and BIN chunks" {
+    let json: str = "{\"asset\":{\"version\":\"2.0\"},\"meshes\":[{},{}],\"nodes\":[{}],\"accessors\":[{},{},{}],\"materials\":[{}],\"buffers\":[{\"byteLength\":4}]}   "
+    let bin: Vec<u8> = [1, 2, 3, 4]
+    let glb: Vec<u8> = glb_test_build(json, bin, true)
+
+    match (glb_decode(glb)) {
+        .Ok(c) => {
+            assert c.version == 2
+            assert c.total_length == glb.len().to_u32()
+            assert c.json_bytes.len() == json.len()
+            assert c.has_bin == true
+            assert c.bin_bytes.len() == 4
+            assert c.bin_bytes[0] == 1
+            assert c.bin_bytes[3] == 4
+        }
+        .Err(_e) => { assert false }
+    }
+
+    match (glb_inspect(glb)) {
+        .Ok(info) => {
+            assert info.version.len() == 3
+            assert info.mesh_count == 2
+            assert info.node_count == 1
+            assert info.accessor_count == 3
+            assert info.material_count == 1
+            assert info.buffer_count == 1
+        }
+        .Err(_e) => { assert false }
+    }
+}
+
+test "glb decode rejects bad magic" {
+    let out: Vec<u8> = []
+    glb_test_push_u32_le(mut out, 305419896)
+    glb_test_push_u32_le(mut out, 2)
+    glb_test_push_u32_le(mut out, 12)
+    match (glb_decode(out)) {
+        .Ok(_c) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+}
+
+test "glb decode rejects wrong version 1" {
+    let json: str = "{\"asset\":{\"version\":\"2.0\"}}"
+    let out: Vec<u8> = []
+    let total_len: u64 = 12 + 8 + json.len()
+    glb_test_push_u32_le(mut out, GLB_MAGIC)
+    glb_test_push_u32_le(mut out, 1)
+    glb_test_push_u32_le(mut out, total_len.to_u32())
+    glb_test_push_u32_le(mut out, json.len().to_u32())
+    glb_test_push_u32_le(mut out, GLB_CHUNK_TYPE_JSON)
+    glb_test_push_str(mut out, json)
+    match (glb_decode(out)) {
+        .Ok(_c) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+}
+
+test "glb decode rejects truncated header and truncated chunk" {
+    // Header shorter than 12 bytes
+    let short_hdr: Vec<u8> = [103, 108, 84, 70, 2, 0, 0, 0]
+    match (glb_decode(short_hdr)) {
+        .Ok(_c) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+
+    // Declared total length exceeds actual buffer length
+    let short_total: Vec<u8> = []
+    glb_test_push_u32_le(mut short_total, GLB_MAGIC)
+    glb_test_push_u32_le(mut short_total, GLB_VERSION)
+    glb_test_push_u32_le(mut short_total, 64)
+    glb_test_push_u32_le(mut short_total, 0)
+    glb_test_push_u32_le(mut short_total, GLB_CHUNK_TYPE_JSON)
+    match (glb_decode(short_total)) {
+        .Ok(_c) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+
+    // Chunk header truncated (only 4 bytes after 12-byte GLB header)
+    let short_chunk_hdr: Vec<u8> = []
+    glb_test_push_u32_le(mut short_chunk_hdr, GLB_MAGIC)
+    glb_test_push_u32_le(mut short_chunk_hdr, GLB_VERSION)
+    glb_test_push_u32_le(mut short_chunk_hdr, 16)
+    glb_test_push_u32_le(mut short_chunk_hdr, 4)
+    match (glb_decode(short_chunk_hdr)) {
+        .Ok(_c) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+
+    // Chunk payload length extends past declared total length
+    let short_chunk_body: Vec<u8> = []
+    glb_test_push_u32_le(mut short_chunk_body, GLB_MAGIC)
+    glb_test_push_u32_le(mut short_chunk_body, GLB_VERSION)
+    glb_test_push_u32_le(mut short_chunk_body, 24)
+    glb_test_push_u32_le(mut short_chunk_body, 20)
+    glb_test_push_u32_le(mut short_chunk_body, GLB_CHUNK_TYPE_JSON)
+    glb_test_push_str(mut short_chunk_body, "{  }")
+    match (glb_decode(short_chunk_body)) {
+        .Ok(_c) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+}
+
+test "glb decode rejects missing JSON chunk" {
+    let out: Vec<u8> = []
+    let bin: Vec<u8> = [9, 8, 7, 6]
+    let total_len: u64 = 12 + 8 + bin.len()
+    glb_test_push_u32_le(mut out, GLB_MAGIC)
+    glb_test_push_u32_le(mut out, GLB_VERSION)
+    glb_test_push_u32_le(mut out, total_len.to_u32())
+    glb_test_push_u32_le(mut out, bin.len().to_u32())
+    glb_test_push_u32_le(mut out, GLB_CHUNK_TYPE_BIN)
+    for i in 0..bin.len() {
+        out.push(bin[i])
+    }
+    match (glb_decode(out)) {
+        .Ok(_c) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+}
+
+test "glb decode skips unknown chunk types and allows JSON-only GLB" {
+    let json: str = "{\"asset\":{\"version\":\"2.0\"},\"meshes\":[{}]}"
+    let out: Vec<u8> = []
+    let ext_len: u64 = 4
+    let total_len: u64 = 12 + 8 + json.len() + 8 + ext_len
+    glb_test_push_u32_le(mut out, GLB_MAGIC)
+    glb_test_push_u32_le(mut out, GLB_VERSION)
+    glb_test_push_u32_le(mut out, total_len.to_u32())
+    glb_test_push_u32_le(mut out, json.len().to_u32())
+    glb_test_push_u32_le(mut out, GLB_CHUNK_TYPE_JSON)
+    glb_test_push_str(mut out, json)
+    glb_test_push_u32_le(mut out, ext_len.to_u32())
+    glb_test_push_u32_le(mut out, 1481921368)
+    out.push(0)
+    out.push(0)
+    out.push(0)
+    out.push(0)
+
+    match (glb_decode(out)) {
+        .Ok(c) => {
+            assert c.has_bin == false
+            assert c.bin_bytes.len() == 0
+        }
+        .Err(_e) => { assert false }
+    }
+}
+
+test "gltf inspect json validates version 2.0 and counts top-level arrays" {
+    let json: str = "{\n  \"asset\": { \"version\": \"2.0\", \"generator\": \"BoneTest\" },\n  \"nodes\": [ { \"name\": \"root\" }, { \"name\": \"child\", \"meshes\": [1, 2, 3] } ],\n  \"meshes\": [ { \"primitives\": [] } ],\n  \"accessors\": [ {}, {} ],\n  \"materials\": [],\n  \"buffers\": [ { \"byteLength\": 16 } ]\n}"
+    match (gltf_inspect_json(json)) {
+        .Ok(info) => {
+            assert info.version.byte(0) == 50
+            assert info.version.byte(1) == 46
+            assert info.version.byte(2) == 48
+            assert info.mesh_count == 1
+            assert info.node_count == 2
+            assert info.accessor_count == 2
+            assert info.material_count == 0
+            assert info.buffer_count == 1
+        }
+        .Err(_e) => { assert false }
+    }
+}
+
+test "gltf inspect json rejects version 1.0 and missing asset or version" {
+    let v1: str = "{\"asset\":{\"version\":\"1.0\"},\"meshes\":[]}"
+    match (gltf_inspect_json(v1)) {
+        .Ok(_i) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+
+    let no_asset: str = "{\"meshes\":[{}]}"
+    match (gltf_inspect_json(no_asset)) {
+        .Ok(_i) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+
+    let no_version: str = "{\"asset\":{\"generator\":\"none\"}}"
+    match (gltf_inspect_json(no_version)) {
+        .Ok(_i) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+}

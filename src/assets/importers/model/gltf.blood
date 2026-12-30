@@ -1,0 +1,631 @@
+// Bone Assets — glTF 2.0 / GLB Binary Container Parser & Validator (FR-AST-002, FR-AST-008)
+// Decodes GLB 2.0 binary containers (magic, version, length, JSON/BIN chunks) and validates
+// glTF 2.0 JSON metadata (asset.version == "2.0" and top-level resource counts).
+
+pub const GLB_MAGIC: u32 = 1179937895
+pub const GLB_VERSION: u32 = 2
+pub const GLB_HEADER_SIZE: u64 = 12
+pub const GLB_CHUNK_HEADER_SIZE: u64 = 8
+pub const GLB_CHUNK_TYPE_JSON: u32 = 1313821514
+pub const GLB_CHUNK_TYPE_BIN: u32 = 5130562
+pub const GLTF_MAX_JSON_DEPTH: u64 = 64
+
+/// Decoded GLB 2.0 binary container holding its embedded JSON chunk and optional BIN payload.
+pub struct GlbContainer {
+    pub version: u32
+    pub total_length: u32
+    pub json_bytes: Vec<u8>
+    pub bin_bytes: Vec<u8>
+    pub has_bin: bool
+}
+
+/// Summary metadata extracted from a validated glTF 2.0 JSON document.
+pub struct GltfInfo {
+    pub version: str
+    pub mesh_count: u32
+    pub node_count: u32
+    pub accessor_count: u32
+    pub material_count: u32
+    pub buffer_count: u32
+}
+
+/// Byte cursor used while validating glTF 2.0 JSON text.
+@derive(Copy)
+pub struct GltfCursor {
+    pub pos: u64
+    pub len: u64
+}
+
+/// Reads a little-endian u32 from bytes at offset with explicit bounds checking.
+@overflow(wrap)
+pub fn glb_read_u32_le(bytes: Vec<u8>, offset: u64) -> Result<u32, BoneError> {
+    if (offset > bytes.len() || bytes.len() - offset < 4) {
+        return .Err(bone_error_at(.AssetImportFailed, "gltf", "truncated GLB u32 field", offset))
+    }
+    let b0: u32 = bytes[offset].to_u32()
+    let b1: u32 = bytes[offset + 1].to_u32()
+    let b2: u32 = bytes[offset + 2].to_u32()
+    let b3: u32 = bytes[offset + 3].to_u32()
+    .Ok(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24))
+}
+
+/// Decodes a GLB 2.0 binary container and extracts its JSON and optional BIN chunks.
+/// Rejects bad magic, non-2 version, truncated headers or chunks, and missing JSON chunks.
+pub fn glb_decode(bytes: Vec<u8>) -> Result<GlbContainer, BoneError> {
+    let n: u64 = bytes.len()
+    if (n < GLB_HEADER_SIZE) {
+        return .Err(bone_error_at(.AssetImportFailed, "gltf", "truncated GLB header", n))
+    }
+    let magic: u32 = match (glb_read_u32_le(bytes, 0)) {
+        .Ok(v) => v
+        .Err(e) => { return .Err(e) }
+    }
+    if (magic != GLB_MAGIC) {
+        return .Err(bone_error_at(.AssetImportFailed, "gltf", "invalid GLB magic; expected glTF", 0))
+    }
+    let version: u32 = match (glb_read_u32_le(bytes, 4)) {
+        .Ok(v) => v
+        .Err(e) => { return .Err(e) }
+    }
+    if (version != GLB_VERSION) {
+        return .Err(bone_error_at(.AssetImportFailed, "gltf", "unsupported GLB version; expected 2", 4))
+    }
+    let total_length: u32 = match (glb_read_u32_le(bytes, 8)) {
+        .Ok(v) => v
+        .Err(e) => { return .Err(e) }
+    }
+    let declared_len: u64 = total_length.to_u64()
+    if (declared_len < GLB_HEADER_SIZE) {
+        return .Err(bone_error_at(.AssetImportFailed, "gltf", "GLB declared length smaller than header", 8))
+    }
+    if (declared_len > n) {
+        return .Err(bone_error_at(.AssetImportFailed, "gltf", "GLB buffer truncated before declared length", n))
+    }
+
+    let json_bytes: Vec<u8> = []
+    let bin_bytes: Vec<u8> = []
+    let has_json: bool = false
+    let has_bin: bool = false
+    let offset: u64 = GLB_HEADER_SIZE
+
+    while (offset < declared_len) {
+        if (declared_len - offset < GLB_CHUNK_HEADER_SIZE) {
+            return .Err(bone_error_at(.AssetImportFailed, "gltf", "truncated GLB chunk header", offset))
+        }
+        let chunk_len_u32: u32 = match (glb_read_u32_le(bytes, offset)) {
+            .Ok(v) => v
+            .Err(e) => { return .Err(e) }
+        }
+        let chunk_type: u32 = match (glb_read_u32_le(bytes, offset + 4)) {
+            .Ok(v) => v
+            .Err(e) => { return .Err(e) }
+        }
+        let data_start: u64 = offset + GLB_CHUNK_HEADER_SIZE
+        let chunk_len: u64 = chunk_len_u32.to_u64()
+        if (chunk_len > declared_len - data_start) {
+            return .Err(bone_error_at(.AssetImportFailed, "gltf", "truncated GLB chunk payload", data_start))
+        }
+        let data_end: u64 = data_start + chunk_len
+        if (chunk_type == GLB_CHUNK_TYPE_JSON) {
+            if (has_json) {
+                return .Err(bone_error_at(.AssetImportFailed, "gltf", "duplicate GLB JSON chunk", offset))
+            }
+            for i in data_start..data_end {
+                json_bytes.push(bytes[i])
+            }
+            has_json = true
+        } else if (chunk_type == GLB_CHUNK_TYPE_BIN) {
+            if (!has_bin) {
+                for i in data_start..data_end {
+                    bin_bytes.push(bytes[i])
+                }
+                has_bin = true
+            }
+        }
+        offset = data_end
+    }
+
+    if (!has_json) {
+        return .Err(bone_error_at(.AssetImportFailed, "gltf", "missing required GLB JSON chunk", GLB_HEADER_SIZE))
+    }
+
+    .Ok(GlbContainer {
+        version: version
+        total_length: total_length
+        json_bytes: json_bytes
+        bin_bytes: bin_bytes
+        has_bin: has_bin
+    })
+}
+
+/// Converts a UTF-8 byte buffer into a Blood string, returning AssetImportFailed on invalid UTF-8.
+pub fn gltf_bytes_to_str(bytes: Vec<u8>) -> Result<str, BoneError> {
+    let n: u64 = bytes.len()
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n)
+    for i in 0..n {
+        buf.push_byte(bytes[i])
+    }
+    let text: str = try {
+        buf.to_str()?
+    } catch {
+        _ => {
+            return .Err(bone_error_at(.AssetImportFailed, "gltf", "invalid UTF-8 in GLB JSON chunk", 0))
+        }
+    }
+    .Ok(text)
+}
+
+/// Returns true if byte b is JSON ASCII whitespace (space, tab, LF, CR).
+fn gltf_is_ws(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+/// Returns true if byte b is an ASCII decimal digit ('0'..'9').
+fn gltf_is_digit(b: u8) -> bool {
+    b >= 48 && b <= 57
+}
+
+/// Returns true if byte b is an ASCII hexadecimal digit.
+fn gltf_is_hex(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
+}
+
+/// Advances cursor past JSON ASCII whitespace.
+fn gltf_skip_ws(text: str, mut cur: GltfCursor) {
+    while (cur.pos < cur.len && gltf_is_ws(text.byte(cur.pos))) {
+        cur.pos = cur.pos + 1
+    }
+}
+
+/// Compares two strings for exact byte equality.
+fn gltf_str_eq(a: str, b: str) -> bool {
+    if (a.len() != b.len()) {
+        return false
+    }
+    let n: u64 = a.len()
+    for i in 0..n {
+        if (a.byte(i) != b.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+/// Consumes an exact ASCII literal at the current cursor position.
+fn gltf_consume_literal(text: str, mut cur: GltfCursor, lit: str) -> Result<u64, BoneError> {
+    let start: u64 = cur.pos
+    let n: u64 = lit.len()
+    if (cur.len - cur.pos < n) {
+        return .Err(bone_error_at(.AssetImportFailed, "gltf", "unexpected end of glTF JSON literal", start))
+    }
+    for i in 0..n {
+        if (text.byte(cur.pos + i) != lit.byte(i)) {
+            return .Err(bone_error_at(.AssetImportFailed, "gltf", "invalid glTF JSON literal", start))
+        }
+    }
+    cur.pos = cur.pos + n
+    .Ok(start)
+}
+
+/// Parses a JSON string literal and returns its unescaped text (supports basic escapes).
+fn gltf_parse_string(text: str, mut cur: GltfCursor) -> Result<str, BoneError> {
+    gltf_skip_ws(text, mut cur)
+    if (cur.pos >= cur.len || text.byte(cur.pos) != 34) {
+        return .Err(bone_error_at(.AssetImportFailed, "gltf", "expected '\"' to start glTF JSON string", cur.pos))
+    }
+    cur.pos = cur.pos + 1
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(16)
+    let done: bool = false
+    while (!done) {
+        if (cur.pos >= cur.len) {
+            return .Err(bone_error_at(.AssetImportFailed, "gltf", "unterminated glTF JSON string", cur.pos))
+        }
+        let b: u8 = text.byte(cur.pos)
+        if (b == 34) {
+            cur.pos = cur.pos + 1
+            done = true
+        } else if (b == 92) {
+            cur.pos = cur.pos + 1
+            if (cur.pos >= cur.len) {
+                return .Err(bone_error_at(.AssetImportFailed, "gltf", "unterminated escape sequence in glTF JSON", cur.pos))
+            }
+            let esc: u8 = text.byte(cur.pos)
+            cur.pos = cur.pos + 1
+            if (esc == 34) {
+                out.push_byte(34)
+            } else if (esc == 92) {
+                out.push_byte(92)
+            } else if (esc == 47) {
+                out.push_byte(47)
+            } else if (esc == 98) {
+                out.push_byte(8)
+            } else if (esc == 102) {
+                out.push_byte(12)
+            } else if (esc == 110) {
+                out.push_byte(10)
+            } else if (esc == 114) {
+                out.push_byte(13)
+            } else if (esc == 116) {
+                out.push_byte(9)
+            } else if (esc == 117) {
+                if (cur.len - cur.pos < 4) {
+                    return .Err(bone_error_at(.AssetImportFailed, "gltf", "truncated \\u escape in glTF JSON", cur.pos))
+                }
+                for i in 0..4 {
+                    if (!gltf_is_hex(text.byte(cur.pos + i))) {
+                        return .Err(bone_error_at(.AssetImportFailed, "gltf", "invalid hex digit in \\u escape", cur.pos + i))
+                    }
+                }
+                out.push_byte(63)
+                cur.pos = cur.pos + 4
+            } else {
+                return .Err(bone_error_at(.AssetImportFailed, "gltf", "invalid escape sequence in glTF JSON", cur.pos - 1))
+            }
+        } else if (b < 32) {
+            return .Err(bone_error_at(.AssetImportFailed, "gltf", "unescaped control character in glTF JSON string", cur.pos))
+        } else {
+            out.push_byte(b)
+            cur.pos = cur.pos + 1
+        }
+    }
+    let decoded: str = try {
+        out.to_str()?
+    } catch {
+        _ => {
+            return .Err(bone_error_at(.AssetImportFailed, "gltf", "invalid UTF-8 in glTF JSON string", cur.pos))
+        }
+    }
+    .Ok(decoded)
+}
+
+/// Validates and advances past a JSON number literal.
+fn gltf_skip_number(text: str, mut cur: GltfCursor) -> Result<u64, BoneError> {
+    let start: u64 = cur.pos
+    if (cur.pos < cur.len && text.byte(cur.pos) == 45) {
+        cur.pos = cur.pos + 1
+    }
+    if (cur.pos >= cur.len || !gltf_is_digit(text.byte(cur.pos))) {
+        return .Err(bone_error_at(.AssetImportFailed, "gltf", "invalid glTF JSON number", start))
+    }
+    if (text.byte(cur.pos) == 48) {
+        cur.pos = cur.pos + 1
+    } else {
+        while (cur.pos < cur.len && gltf_is_digit(text.byte(cur.pos))) {
+            cur.pos = cur.pos + 1
+        }
+    }
+    if (cur.pos < cur.len && text.byte(cur.pos) == 46) {
+        cur.pos = cur.pos + 1
+        if (cur.pos >= cur.len || !gltf_is_digit(text.byte(cur.pos))) {
+            return .Err(bone_error_at(.AssetImportFailed, "gltf", "invalid fraction in glTF JSON number", cur.pos))
+        }
+        while (cur.pos < cur.len && gltf_is_digit(text.byte(cur.pos))) {
+            cur.pos = cur.pos + 1
+        }
+    }
+    if (cur.pos < cur.len && (text.byte(cur.pos) == 101 || text.byte(cur.pos) == 69)) {
+        cur.pos = cur.pos + 1
+        if (cur.pos < cur.len && (text.byte(cur.pos) == 43 || text.byte(cur.pos) == 45)) {
+            cur.pos = cur.pos + 1
+        }
+        if (cur.pos >= cur.len || !gltf_is_digit(text.byte(cur.pos))) {
+            return .Err(bone_error_at(.AssetImportFailed, "gltf", "invalid exponent in glTF JSON number", cur.pos))
+        }
+        while (cur.pos < cur.len && gltf_is_digit(text.byte(cur.pos))) {
+            cur.pos = cur.pos + 1
+        }
+    }
+    .Ok(cur.pos)
+}
+
+/// Validates and skips an arbitrary JSON value with recursion depth limiting.
+fn gltf_skip_value(text: str, mut cur: GltfCursor, depth: u64) -> Result<u64, BoneError> {
+    if (depth > GLTF_MAX_JSON_DEPTH) {
+        return .Err(bone_error_at(.AssetImportFailed, "gltf", "glTF JSON nesting depth exceeded", cur.pos))
+    }
+    gltf_skip_ws(text, mut cur)
+    if (cur.pos >= cur.len) {
+        return .Err(bone_error_at(.AssetImportFailed, "gltf", "unexpected end of glTF JSON value", cur.pos))
+    }
+    let b: u8 = text.byte(cur.pos)
+    if (b == 34) {
+        match (gltf_parse_string(text, mut cur)) {
+            .Ok(_s) => .Ok(cur.pos)
+            .Err(e) => .Err(e)
+        }
+    } else if (b == 123) {
+        cur.pos = cur.pos + 1
+        gltf_skip_ws(text, mut cur)
+        if (cur.pos < cur.len && text.byte(cur.pos) == 125) {
+            cur.pos = cur.pos + 1
+            return .Ok(cur.pos)
+        }
+        let done: bool = false
+        while (!done) {
+            match (gltf_parse_string(text, mut cur)) {
+                .Ok(_k) => {}
+                .Err(e) => { return .Err(e) }
+            }
+            gltf_skip_ws(text, mut cur)
+            if (cur.pos >= cur.len || text.byte(cur.pos) != 58) {
+                return .Err(bone_error_at(.AssetImportFailed, "gltf", "expected ':' after glTF JSON key", cur.pos))
+            }
+            cur.pos = cur.pos + 1
+            match (gltf_skip_value(text, mut cur, depth + 1)) {
+                .Ok(_p) => {}
+                .Err(e) => { return .Err(e) }
+            }
+            gltf_skip_ws(text, mut cur)
+            if (cur.pos >= cur.len) {
+                return .Err(bone_error_at(.AssetImportFailed, "gltf", "unterminated glTF JSON object", cur.pos))
+            }
+            let sep: u8 = text.byte(cur.pos)
+            if (sep == 44) {
+                cur.pos = cur.pos + 1
+            } else if (sep == 125) {
+                cur.pos = cur.pos + 1
+                done = true
+            } else {
+                return .Err(bone_error_at(.AssetImportFailed, "gltf", "expected ',' or '}' in glTF JSON object", cur.pos))
+            }
+        }
+        .Ok(cur.pos)
+    } else if (b == 91) {
+        cur.pos = cur.pos + 1
+        gltf_skip_ws(text, mut cur)
+        if (cur.pos < cur.len && text.byte(cur.pos) == 93) {
+            cur.pos = cur.pos + 1
+            return .Ok(cur.pos)
+        }
+        let done: bool = false
+        while (!done) {
+            match (gltf_skip_value(text, mut cur, depth + 1)) {
+                .Ok(_p) => {}
+                .Err(e) => { return .Err(e) }
+            }
+            gltf_skip_ws(text, mut cur)
+            if (cur.pos >= cur.len) {
+                return .Err(bone_error_at(.AssetImportFailed, "gltf", "unterminated glTF JSON array", cur.pos))
+            }
+            let sep: u8 = text.byte(cur.pos)
+            if (sep == 44) {
+                cur.pos = cur.pos + 1
+            } else if (sep == 93) {
+                cur.pos = cur.pos + 1
+                done = true
+            } else {
+                return .Err(bone_error_at(.AssetImportFailed, "gltf", "expected ',' or ']' in glTF JSON array", cur.pos))
+            }
+        }
+        .Ok(cur.pos)
+    } else if (b == 116) {
+        gltf_consume_literal(text, mut cur, "true")
+    } else if (b == 102) {
+        gltf_consume_literal(text, mut cur, "false")
+    } else if (b == 110) {
+        gltf_consume_literal(text, mut cur, "null")
+    } else if (b == 45 || gltf_is_digit(b)) {
+        gltf_skip_number(text, mut cur)
+    } else {
+        .Err(bone_error_at(.AssetImportFailed, "gltf", "unexpected token in glTF JSON", cur.pos))
+    }
+}
+
+/// Counts the elements of a JSON array while validating each element's syntax.
+fn gltf_count_array(text: str, mut cur: GltfCursor, depth: u64) -> Result<u32, BoneError> {
+    gltf_skip_ws(text, mut cur)
+    if (cur.pos >= cur.len || text.byte(cur.pos) != 91) {
+        return .Err(bone_error_at(.AssetImportFailed, "gltf", "expected '[' for glTF JSON array", cur.pos))
+    }
+    cur.pos = cur.pos + 1
+    gltf_skip_ws(text, mut cur)
+    if (cur.pos < cur.len && text.byte(cur.pos) == 93) {
+        cur.pos = cur.pos + 1
+        return .Ok(0)
+    }
+    let count: u32 = 0
+    let done: bool = false
+    while (!done) {
+        match (gltf_skip_value(text, mut cur, depth + 1)) {
+            .Ok(_p) => {}
+            .Err(e) => { return .Err(e) }
+        }
+        count = count + 1
+        gltf_skip_ws(text, mut cur)
+        if (cur.pos >= cur.len) {
+            return .Err(bone_error_at(.AssetImportFailed, "gltf", "unterminated glTF JSON array", cur.pos))
+        }
+        let sep: u8 = text.byte(cur.pos)
+        if (sep == 44) {
+            cur.pos = cur.pos + 1
+        } else if (sep == 93) {
+            cur.pos = cur.pos + 1
+            done = true
+        } else {
+            return .Err(bone_error_at(.AssetImportFailed, "gltf", "expected ',' or ']' in glTF JSON array", cur.pos))
+        }
+    }
+    .Ok(count)
+}
+
+/// Parses the top-level glTF "asset" object and extracts its "version" string.
+fn gltf_parse_asset_version(text: str, mut cur: GltfCursor, depth: u64) -> Result<str, BoneError> {
+    gltf_skip_ws(text, mut cur)
+    if (cur.pos >= cur.len || text.byte(cur.pos) != 123) {
+        return .Err(bone_error_at(.AssetImportFailed, "gltf", "expected object for glTF 'asset' field", cur.pos))
+    }
+    cur.pos = cur.pos + 1
+    gltf_skip_ws(text, mut cur)
+    let version: str = ""
+    let has_version: bool = false
+    if (cur.pos < cur.len && text.byte(cur.pos) == 125) {
+        cur.pos = cur.pos + 1
+        return .Err(bone_error_at(.AssetImportFailed, "gltf", "glTF 'asset' object missing required 'version'", cur.pos))
+    }
+    let done: bool = false
+    while (!done) {
+        let key: str = match (gltf_parse_string(text, mut cur)) {
+            .Ok(k) => k
+            .Err(e) => { return .Err(e) }
+        }
+        gltf_skip_ws(text, mut cur)
+        if (cur.pos >= cur.len || text.byte(cur.pos) != 58) {
+            return .Err(bone_error_at(.AssetImportFailed, "gltf", "expected ':' in glTF 'asset' object", cur.pos))
+        }
+        cur.pos = cur.pos + 1
+        if (gltf_str_eq(key, "version")) {
+            let v: str = match (gltf_parse_string(text, mut cur)) {
+                .Ok(s) => s
+                .Err(e) => { return .Err(e) }
+            }
+            version = v
+            has_version = true
+        } else {
+            match (gltf_skip_value(text, mut cur, depth + 1)) {
+                .Ok(_p) => {}
+                .Err(e) => { return .Err(e) }
+            }
+        }
+        gltf_skip_ws(text, mut cur)
+        if (cur.pos >= cur.len) {
+            return .Err(bone_error_at(.AssetImportFailed, "gltf", "unterminated glTF 'asset' object", cur.pos))
+        }
+        let sep: u8 = text.byte(cur.pos)
+        if (sep == 44) {
+            cur.pos = cur.pos + 1
+        } else if (sep == 125) {
+            cur.pos = cur.pos + 1
+            done = true
+        } else {
+            return .Err(bone_error_at(.AssetImportFailed, "gltf", "expected ',' or '}' in glTF 'asset' object", cur.pos))
+        }
+    }
+    if (!has_version) {
+        return .Err(bone_error_at(.AssetImportFailed, "gltf", "glTF 'asset' object missing required 'version'", cur.pos))
+    }
+    .Ok(version)
+}
+
+/// Validates a glTF 2.0 JSON document and extracts asset version and top-level resource counts.
+/// Rejects missing "asset", missing "version", or any version other than "2.0" (such as "1.0").
+pub fn gltf_inspect_json(text: str) -> Result<GltfInfo, BoneError> {
+    let cur: GltfCursor = GltfCursor { pos: 0, len: text.len() }
+    gltf_skip_ws(text, mut cur)
+    if (cur.pos >= cur.len || text.byte(cur.pos) != 123) {
+        return .Err(bone_error_at(.AssetImportFailed, "gltf", "expected top-level glTF JSON object", cur.pos))
+    }
+    cur.pos = cur.pos + 1
+    gltf_skip_ws(text, mut cur)
+
+    let has_asset: bool = false
+    let version: str = ""
+    let mesh_count: u32 = 0
+    let node_count: u32 = 0
+    let accessor_count: u32 = 0
+    let material_count: u32 = 0
+    let buffer_count: u32 = 0
+
+    if (cur.pos < cur.len && text.byte(cur.pos) == 125) {
+        cur.pos = cur.pos + 1
+        return .Err(bone_error_at(.AssetImportFailed, "gltf", "glTF JSON missing required 'asset' object", 0))
+    }
+
+    let done: bool = false
+    while (!done) {
+        let key: str = match (gltf_parse_string(text, mut cur)) {
+            .Ok(k) => k
+            .Err(e) => { return .Err(e) }
+        }
+        gltf_skip_ws(text, mut cur)
+        if (cur.pos >= cur.len || text.byte(cur.pos) != 58) {
+            return .Err(bone_error_at(.AssetImportFailed, "gltf", "expected ':' after top-level glTF JSON key", cur.pos))
+        }
+        cur.pos = cur.pos + 1
+
+        if (gltf_str_eq(key, "asset")) {
+            let v: str = match (gltf_parse_asset_version(text, mut cur, 1)) {
+                .Ok(s) => s
+                .Err(e) => { return .Err(e) }
+            }
+            version = v
+            has_asset = true
+        } else if (gltf_str_eq(key, "meshes")) {
+            mesh_count = match (gltf_count_array(text, mut cur, 1)) {
+                .Ok(c) => c
+                .Err(e) => { return .Err(e) }
+            }
+        } else if (gltf_str_eq(key, "nodes")) {
+            node_count = match (gltf_count_array(text, mut cur, 1)) {
+                .Ok(c) => c
+                .Err(e) => { return .Err(e) }
+            }
+        } else if (gltf_str_eq(key, "accessors")) {
+            accessor_count = match (gltf_count_array(text, mut cur, 1)) {
+                .Ok(c) => c
+                .Err(e) => { return .Err(e) }
+            }
+        } else if (gltf_str_eq(key, "materials")) {
+            material_count = match (gltf_count_array(text, mut cur, 1)) {
+                .Ok(c) => c
+                .Err(e) => { return .Err(e) }
+            }
+        } else if (gltf_str_eq(key, "buffers")) {
+            buffer_count = match (gltf_count_array(text, mut cur, 1)) {
+                .Ok(c) => c
+                .Err(e) => { return .Err(e) }
+            }
+        } else {
+            match (gltf_skip_value(text, mut cur, 1)) {
+                .Ok(_p) => {}
+                .Err(e) => { return .Err(e) }
+            }
+        }
+
+        gltf_skip_ws(text, mut cur)
+        if (cur.pos >= cur.len) {
+            return .Err(bone_error_at(.AssetImportFailed, "gltf", "unterminated top-level glTF JSON object", cur.pos))
+        }
+        let sep: u8 = text.byte(cur.pos)
+        if (sep == 44) {
+            cur.pos = cur.pos + 1
+        } else if (sep == 125) {
+            cur.pos = cur.pos + 1
+            done = true
+        } else {
+            return .Err(bone_error_at(.AssetImportFailed, "gltf", "expected ',' or '}' in glTF JSON object", cur.pos))
+        }
+    }
+
+    gltf_skip_ws(text, mut cur)
+    if (cur.pos != cur.len) {
+        return .Err(bone_error_at(.AssetImportFailed, "gltf", "unexpected trailing characters after glTF JSON", cur.pos))
+    }
+    if (!has_asset) {
+        return .Err(bone_error(.AssetImportFailed, "gltf", "glTF JSON missing required 'asset' object"))
+    }
+    if (!gltf_str_eq(version, "2.0")) {
+        return .Err(bone_error(.AssetImportFailed, "gltf", "unsupported glTF asset version; expected 2.0"))
+    }
+
+    .Ok(GltfInfo {
+        version: version
+        mesh_count: mesh_count
+        node_count: node_count
+        accessor_count: accessor_count
+        material_count: material_count
+        buffer_count: buffer_count
+    })
+}
+
+/// Decodes a GLB 2.0 binary container and validates its embedded glTF 2.0 JSON chunk.
+pub fn glb_inspect(bytes: Vec<u8>) -> Result<GltfInfo, BoneError> {
+    let container: GlbContainer = match (glb_decode(bytes)) {
+        .Ok(c) => c
+        .Err(e) => { return .Err(e) }
+    }
+    let json_text: str = match (gltf_bytes_to_str(container.json_bytes)) {
+        .Ok(s) => s
+        .Err(e) => { return .Err(e) }
+    }
+    gltf_inspect_json(json_text)
+}
