@@ -1,0 +1,352 @@
+// Bone Core — Unity-Style GameObject Hierarchy & Scene Arena (FR-CORE-003, ADR-001 §3)
+// Stores GameObjects in a contiguous SlotMap-indexed Vec with intrusive child lists.
+
+/// A named node in a Scene hierarchy with local Transform and intrusive child links.
+pub struct GameObject {
+    pub name: str
+    pub tag: str
+    pub active: bool
+    pub transform: Transform
+    pub parent: u32
+    pub first_child: u32
+    pub prev_sibling: u32
+    pub next_sibling: u32
+    pub hierarchy_depth: u32
+}
+
+/// A self-contained scene arena owning generational handles and GameObject storage.
+pub struct Scene {
+    pub id: SceneId
+    pub name: str
+    pub allocator: SlotAllocator
+    pub objects: Vec<GameObject>
+}
+
+fn game_object_new(name: str, tag: str, transform: Transform) -> GameObject {
+    GameObject {
+        name: name.clone()
+        tag: tag.clone()
+        active: true
+        transform: transform
+        parent: SLOT_NONE
+        first_child: SLOT_NONE
+        prev_sibling: SLOT_NONE
+        next_sibling: SLOT_NONE
+        hierarchy_depth: 0
+    }
+}
+
+/// Creates a new empty Scene with the given SceneId and display name.
+pub fn scene_new(id: SceneId, name: str) -> Scene {
+    Scene {
+        id: id
+        name: name.clone()
+        allocator: slot_allocator_new(id.raw)
+        objects: []
+    }
+}
+
+/// Returns true if the handle points to a live GameObject in this Scene.
+pub fn scene_is_alive(scene: Scene, h: Handle) -> bool {
+    slot_allocator_is_alive(scene.allocator, h)
+}
+
+/// Returns the number of live GameObjects in this Scene.
+pub fn scene_alive_count(scene: Scene) -> u32 {
+    slot_allocator_alive_count(scene.allocator)
+}
+
+/// Spawns a new active root GameObject with an identity Transform.
+pub fn scene_spawn(mut scene: Scene, name: str) -> Handle {
+    scene_spawn_with_transform(mut scene, name, "", transform_identity())
+}
+
+/// Spawns a new active root GameObject with explicit tag and local Transform.
+pub fn scene_spawn_with_transform(
+    mut scene: Scene
+    name: str
+    tag: str
+    transform: Transform
+) -> Handle {
+    let h: Handle = slot_allocator_alloc(mut scene.allocator)
+    let idx: u64 = h.index.to_u64()
+    let obj: GameObject = game_object_new(name, tag, transform)
+    if (idx < scene.objects.len()) {
+        scene.objects[idx] = obj
+    } else {
+        scene.objects.push(obj)
+    }
+    h
+}
+
+/// Detaches a node from its parent's intrusive doubly-linked child list.
+fn scene_detach_from_parent(mut scene: Scene, child_idx: u32) {
+    let ci: u64 = child_idx.to_u64()
+    let parent_idx: u32 = scene.objects[ci].parent
+    if (parent_idx == SLOT_NONE) {
+        return
+    }
+    let prev_idx: u32 = scene.objects[ci].prev_sibling
+    let next_idx: u32 = scene.objects[ci].next_sibling
+
+    if (prev_idx != SLOT_NONE) {
+        scene.objects[prev_idx.to_u64()].next_sibling = next_idx
+    } else {
+        let pi: u64 = parent_idx.to_u64()
+        if (scene.objects[pi].first_child == child_idx) {
+            scene.objects[pi].first_child = next_idx
+        }
+    }
+
+    if (next_idx != SLOT_NONE) {
+        scene.objects[next_idx.to_u64()].prev_sibling = prev_idx
+    }
+
+    scene.objects[ci].parent = SLOT_NONE
+    scene.objects[ci].prev_sibling = SLOT_NONE
+    scene.objects[ci].next_sibling = SLOT_NONE
+}
+
+/// Attaches a detached node as the head child of parent_idx.
+fn scene_attach_to_parent(mut scene: Scene, child_idx: u32, parent_idx: u32) {
+    let ci: u64 = child_idx.to_u64()
+    let pi: u64 = parent_idx.to_u64()
+    let old_head: u32 = scene.objects[pi].first_child
+
+    scene.objects[ci].parent = parent_idx
+    scene.objects[ci].prev_sibling = SLOT_NONE
+    scene.objects[ci].next_sibling = old_head
+
+    if (old_head != SLOT_NONE) {
+        scene.objects[old_head.to_u64()].prev_sibling = child_idx
+    }
+    scene.objects[pi].first_child = child_idx
+}
+
+/// Recomputes hierarchy_depth iteratively for a node and all descendants.
+fn scene_recompute_subtree_depth(mut scene: Scene, root_idx: u32, root_depth: u32) {
+    let stack: Vec<u32> = [root_idx]
+    scene.objects[root_idx.to_u64()].hierarchy_depth = root_depth
+
+    while (stack.len() > 0) {
+        let cur_idx: u32 = stack.pop() ?? SLOT_NONE
+        if (cur_idx == SLOT_NONE) {
+            return
+        }
+        let next_depth: u32 = scene.objects[cur_idx.to_u64()].hierarchy_depth + 1
+        let child_idx: u32 = scene.objects[cur_idx.to_u64()].first_child
+        while (child_idx != SLOT_NONE) {
+            let ci: u64 = child_idx.to_u64()
+            scene.objects[ci].hierarchy_depth = next_depth
+            stack.push(child_idx)
+            child_idx = scene.objects[ci].next_sibling
+        }
+    }
+}
+
+/// Returns true if candidate_idx is child_idx or a descendant of child_idx.
+fn scene_would_create_cycle(scene: Scene, child_idx: u32, new_parent_idx: u32) -> bool {
+    let cur: u32 = new_parent_idx
+    while (cur != SLOT_NONE) {
+        if (cur == child_idx) {
+            return true
+        }
+        cur = scene.objects[cur.to_u64()].parent
+    }
+    false
+}
+
+/// Destroys a live GameObject and its entire descendant subtree, bumping generations.
+pub fn scene_destroy(mut scene: Scene, h: Handle) -> Result<bool, BoneError> {
+    if (!scene_is_alive(scene, h)) {
+        return .Err(bone_error(.StaleHandle, "core", "cannot destroy stale handle"))
+    }
+
+    scene_detach_from_parent(mut scene, h.index)
+
+    let stack: Vec<u32> = [h.index]
+    while (stack.len() > 0) {
+        let cur_idx: u32 = stack.pop() ?? SLOT_NONE
+        if (cur_idx == SLOT_NONE) {
+            return .Ok(true)
+        }
+        let child_idx: u32 = scene.objects[cur_idx.to_u64()].first_child
+        while (child_idx != SLOT_NONE) {
+            let next_sib: u32 = scene.objects[child_idx.to_u64()].next_sibling
+            stack.push(child_idx)
+            child_idx = next_sib
+        }
+
+        let ci: u64 = cur_idx.to_u64()
+        scene.objects[ci].parent = SLOT_NONE
+        scene.objects[ci].first_child = SLOT_NONE
+        scene.objects[ci].prev_sibling = SLOT_NONE
+        scene.objects[ci].next_sibling = SLOT_NONE
+        scene.objects[ci].hierarchy_depth = 0
+        scene.objects[ci].active = false
+
+        let cur_handle: Handle = slot_allocator_handle_at(scene.allocator, cur_idx)
+        if (handle_is_valid(cur_handle)) {
+            slot_allocator_free(mut scene.allocator, cur_handle)
+        }
+    }
+    .Ok(true)
+}
+
+/// Reparents child under new_parent (or to root if new_parent is invalid). Rejects cycles.
+pub fn scene_reparent(
+    mut scene: Scene
+    child: Handle
+    new_parent: Handle
+) -> Result<bool, BoneError> {
+    if (!scene_is_alive(scene, child)) {
+        return .Err(bone_error(.StaleHandle, "core", "cannot reparent stale child handle"))
+    }
+
+    let child_idx: u32 = child.index
+    let ci: u64 = child_idx.to_u64()
+    let old_parent: u32 = scene.objects[ci].parent
+
+    if (!handle_is_valid(new_parent)) {
+        if (old_parent == SLOT_NONE) {
+            return .Ok(true)
+        }
+        scene_detach_from_parent(mut scene, child_idx)
+        scene_recompute_subtree_depth(mut scene, child_idx, 0)
+        return .Ok(true)
+    }
+
+    if (!scene_is_alive(scene, new_parent)) {
+        return .Err(bone_error(.StaleHandle, "core", "cannot reparent to stale parent handle"))
+    }
+
+    if (scene_would_create_cycle(scene, child_idx, new_parent.index)) {
+        return .Err(bone_error(.SceneCycle, "core", "reparent would create hierarchy cycle"))
+    }
+
+    if (old_parent == new_parent.index) {
+        return .Ok(true)
+    }
+
+    scene_detach_from_parent(mut scene, child_idx)
+    scene_attach_to_parent(mut scene, child_idx, new_parent.index)
+    let new_depth: u32 = scene.objects[new_parent.index.to_u64()].hierarchy_depth + 1
+    scene_recompute_subtree_depth(mut scene, child_idx, new_depth)
+    .Ok(true)
+}
+
+/// Sets the active flag on a live GameObject.
+pub fn scene_set_active(mut scene: Scene, h: Handle, active: bool) -> Result<bool, BoneError> {
+    if (!scene_is_alive(scene, h)) {
+        return .Err(bone_error(.StaleHandle, "core", "cannot set active on stale handle"))
+    }
+    scene.objects[h.index.to_u64()].active = active
+    .Ok(true)
+}
+
+/// Returns the active flag of a live GameObject.
+pub fn scene_is_active(scene: Scene, h: Handle) -> Result<bool, BoneError> {
+    if (!scene_is_alive(scene, h)) {
+        return .Err(bone_error(.StaleHandle, "core", "cannot query active on stale handle"))
+    }
+    .Ok(scene.objects[h.index.to_u64()].active)
+}
+
+/// Returns the name of a live GameObject.
+pub fn scene_get_name(scene: Scene, h: Handle) -> Result<str, BoneError> {
+    if (!scene_is_alive(scene, h)) {
+        return .Err(bone_error(.StaleHandle, "core", "cannot get name of stale handle"))
+    }
+    .Ok(scene.objects[h.index.to_u64()].name.clone())
+}
+
+/// Returns the tag of a live GameObject.
+pub fn scene_get_tag(scene: Scene, h: Handle) -> Result<str, BoneError> {
+    if (!scene_is_alive(scene, h)) {
+        return .Err(bone_error(.StaleHandle, "core", "cannot get tag of stale handle"))
+    }
+    .Ok(scene.objects[h.index.to_u64()].tag.clone())
+}
+
+/// Returns the local Transform of a live GameObject.
+pub fn scene_get_transform(scene: Scene, h: Handle) -> Result<Transform, BoneError> {
+    if (!scene_is_alive(scene, h)) {
+        return .Err(bone_error(.StaleHandle, "core", "cannot get transform of stale handle"))
+    }
+    .Ok(scene.objects[h.index.to_u64()].transform)
+}
+
+/// Updates the local Transform of a live GameObject.
+pub fn scene_set_transform(
+    mut scene: Scene
+    h: Handle
+    transform: Transform
+) -> Result<bool, BoneError> {
+    if (!scene_is_alive(scene, h)) {
+        return .Err(bone_error(.StaleHandle, "core", "cannot set transform on stale handle"))
+    }
+    scene.objects[h.index.to_u64()].transform = transform
+    .Ok(true)
+}
+
+/// Returns the parent Handle of a live GameObject, or handle_invalid() if it is a root.
+pub fn scene_get_parent(scene: Scene, h: Handle) -> Result<Handle, BoneError> {
+    if (!scene_is_alive(scene, h)) {
+        return .Err(bone_error(.StaleHandle, "core", "cannot get parent of stale handle"))
+    }
+    let parent_idx: u32 = scene.objects[h.index.to_u64()].parent
+    if (parent_idx == SLOT_NONE) {
+        return .Ok(handle_invalid())
+    }
+    .Ok(slot_allocator_handle_at(scene.allocator, parent_idx))
+}
+
+/// Returns the hierarchy depth of a live GameObject (0 for roots).
+pub fn scene_get_depth(scene: Scene, h: Handle) -> Result<u32, BoneError> {
+    if (!scene_is_alive(scene, h)) {
+        return .Err(bone_error(.StaleHandle, "core", "cannot get depth of stale handle"))
+    }
+    .Ok(scene.objects[h.index.to_u64()].hierarchy_depth)
+}
+
+/// Returns direct child handles of a live GameObject in intrusive-list order.
+pub fn scene_get_children(scene: Scene, h: Handle) -> Result<Vec<Handle>, BoneError> {
+    if (!scene_is_alive(scene, h)) {
+        return .Err(bone_error(.StaleHandle, "core", "cannot get children of stale handle"))
+    }
+    let out: Vec<Handle> = []
+    let cur: u32 = scene.objects[h.index.to_u64()].first_child
+    while (cur != SLOT_NONE) {
+        let ch: Handle = slot_allocator_handle_at(scene.allocator, cur)
+        if (handle_is_valid(ch)) {
+            out.push(ch)
+        }
+        cur = scene.objects[cur.to_u64()].next_sibling
+    }
+    .Ok(out)
+}
+
+/// Returns the first live GameObject matching name in deterministic slot order.
+pub fn scene_find_by_name(scene: Scene, name: str) -> Handle {
+    let n: u64 = scene.objects.len()
+    for i in 0..n {
+        let h: Handle = slot_allocator_handle_at(scene.allocator, i.to_u32())
+        if (handle_is_valid(h) && scene.objects[i].name == name) {
+            return h
+        }
+    }
+    handle_invalid()
+}
+
+/// Returns all live root GameObjects (parent == SLOT_NONE) in deterministic slot order.
+pub fn scene_root_objects(scene: Scene) -> Vec<Handle> {
+    let out: Vec<Handle> = []
+    let n: u64 = scene.objects.len()
+    for i in 0..n {
+        let h: Handle = slot_allocator_handle_at(scene.allocator, i.to_u32())
+        if (handle_is_valid(h) && scene.objects[i].parent == SLOT_NONE) {
+            out.push(h)
+        }
+    }
+    out
+}

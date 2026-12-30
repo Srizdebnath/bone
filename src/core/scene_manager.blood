@@ -1,0 +1,163 @@
+// Bone Core — Scene Manager (FR-CORE-005, A13)
+// Manages a single active scene plus any number of additively loaded scenes.
+
+/// Owns all loaded Scene instances and tracks the currently active SceneId.
+pub struct SceneManager {
+    pub scenes: Vec<Scene>
+    pub active_scene_id: SceneId
+    pub next_scene_raw: u16
+}
+
+/// Allocates the next valid SceneId, wrapping past 65535 (the invalid sentinel).
+@overflow(wrap)
+fn next_valid_scene_id(current: u16) -> u16 {
+    let next: u16 = current + 1
+    if (next == 65535) {
+        0
+    } else {
+        next
+    }
+}
+
+/// Creates a new SceneManager with no loaded scenes.
+pub fn scene_manager_new() -> SceneManager {
+    SceneManager {
+        scenes: []
+        active_scene_id: scene_id_invalid()
+        next_scene_raw: 0
+    }
+}
+
+/// Returns the number of currently loaded scenes.
+pub fn scene_manager_loaded_count(mgr: SceneManager) -> u64 {
+    mgr.scenes.len()
+}
+
+/// Returns the currently active SceneId, or scene_id_invalid() if none is loaded.
+pub fn scene_manager_get_active_id(mgr: SceneManager) -> SceneId {
+    mgr.active_scene_id
+}
+
+/// Finds the vector index of a loaded scene by SceneId.
+pub fn scene_manager_find_index(mgr: SceneManager, id: SceneId) -> Option<u64> {
+    if (!scene_id_is_valid(id)) {
+        return .None
+    }
+    let n: u64 = mgr.scenes.len()
+    for i in 0..n {
+        if (mgr.scenes[i].id == id) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Returns true if the given SceneId refers to a currently loaded scene.
+pub fn scene_manager_is_loaded(mgr: SceneManager, id: SceneId) -> bool {
+    match (scene_manager_find_index(mgr, id)) {
+        .Some(_) => true
+        .None => false
+    }
+}
+
+/// Finds the first loaded scene matching name, or scene_id_invalid() if not found.
+pub fn scene_manager_find_by_name(mgr: SceneManager, name: str) -> SceneId {
+    let n: u64 = mgr.scenes.len()
+    for i in 0..n {
+        if (mgr.scenes[i].name == name) {
+            return mgr.scenes[i].id
+        }
+    }
+    scene_id_invalid()
+}
+
+/// Replaces all loaded scenes with a single newly created active scene.
+pub fn scene_manager_load_single(mut mgr: SceneManager, name: str) -> SceneId {
+    mgr.scenes = []
+    let raw: u16 = mgr.next_scene_raw
+    mgr.next_scene_raw = next_valid_scene_id(raw)
+    let id: SceneId = scene_id_new(raw)
+    mgr.scenes.push(scene_new(id, name))
+    mgr.active_scene_id = id
+    id
+}
+
+/// Additively loads a new scene without unloading existing scenes.
+/// Becomes active only if no active scene is currently set.
+pub fn scene_manager_load_additive(mut mgr: SceneManager, name: str) -> SceneId {
+    let raw: u16 = mgr.next_scene_raw
+    mgr.next_scene_raw = next_valid_scene_id(raw)
+    let id: SceneId = scene_id_new(raw)
+    mgr.scenes.push(scene_new(id, name))
+    if (!scene_id_is_valid(mgr.active_scene_id)) {
+        mgr.active_scene_id = id
+    }
+    id
+}
+
+/// Changes the active scene to an already-loaded SceneId.
+pub fn scene_manager_set_active(mut mgr: SceneManager, id: SceneId) -> Result<bool, BoneError> {
+    if (!scene_manager_is_loaded(mgr, id)) {
+        return .Err(bone_error(.NotFound, "core", "cannot activate unloaded scene"))
+    }
+    mgr.active_scene_id = id
+    .Ok(true)
+}
+
+/// Unloads a loaded scene by SceneId, preserving order of remaining scenes.
+/// If the active scene is unloaded, promotes the first remaining scene if any.
+pub fn scene_manager_unload(mut mgr: SceneManager, id: SceneId) -> Result<bool, BoneError> {
+    let idx_opt: Option<u64> = scene_manager_find_index(mgr, id)
+    match (idx_opt) {
+        .None => {
+            return .Err(bone_error(.NotFound, "core", "cannot unload scene that is not loaded"))
+        }
+        .Some(remove_idx) => {
+            let kept: Vec<Scene> = []
+            let n: u64 = mgr.scenes.len()
+            for i in 0..n {
+                if (i != remove_idx) {
+                    kept.push(mgr.scenes[i].clone())
+                }
+            }
+            mgr.scenes = kept
+            if (mgr.active_scene_id == id) {
+                if (mgr.scenes.len() > 0) {
+                    mgr.active_scene_id = mgr.scenes[0].id
+                } else {
+                    mgr.active_scene_id = scene_id_invalid()
+                }
+            }
+            .Ok(true)
+        }
+    }
+}
+
+/// Spawns a GameObject inside the specified loaded scene.
+pub fn scene_manager_spawn_in_scene(
+    mut mgr: SceneManager
+    id: SceneId
+    name: str
+) -> Result<Handle, BoneError> {
+    let idx_opt: Option<u64> = scene_manager_find_index(mgr, id)
+    match (idx_opt) {
+        .None => {
+            return .Err(bone_error(.NotFound, "core", "target scene is not loaded"))
+        }
+        .Some(idx) => {
+            let h: Handle = scene_spawn(mut mgr.scenes[idx], name)
+            .Ok(h)
+        }
+    }
+}
+
+/// Spawns a GameObject inside the currently active scene.
+pub fn scene_manager_spawn_in_active(
+    mut mgr: SceneManager
+    name: str
+) -> Result<Handle, BoneError> {
+    if (!scene_id_is_valid(mgr.active_scene_id)) {
+        return .Err(bone_error(.NotFound, "core", "no active scene loaded"))
+    }
+    scene_manager_spawn_in_scene(mut mgr, mgr.active_scene_id, name)
+}
