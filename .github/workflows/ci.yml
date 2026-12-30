@@ -50,3 +50,17 @@ jobs:
 
       - name: Run blood test
         run: blood test
+
+      - name: Run blood lint (non-fatal)
+        continue-on-error: true
+        run: blood lint
+
+      - name: Smoke build and run samples
+        run: |
+          blood build samples/pong2d/main.blood -o /tmp/bone_pong2d
+          /tmp/bone_pong2d
+          blood build samples/arena3d/main.blood -o /tmp/bone_arena3d
+          /tmp/bone_arena3d
+          blood run samples/pong2d/main.blood
+          blood run samples/arena3d/main.blood
+          rm -f /tmp/bone_pong2d /tmp/bone_arena3d
