@@ -145,10 +145,10 @@ pub fn alpha_blend_rgba8(dst: Rgba8, src: Rgba8) -> Rgba8 {
     let a = (sa + da * inv_sa) * 255.0
 
     Rgba8 {
-        r: clamp_f32(r + 0.5, 0.0, 255.0).to_u8()
-        g: clamp_f32(g + 0.5, 0.0, 255.0).to_u8()
-        b: clamp_f32(b + 0.5, 0.0, 255.0).to_u8()
-        a: clamp_f32(a + 0.5, 0.0, 255.0).to_u8()
+        r: render_clamp_f32(r + 0.5, 0.0, 255.0).to_u8()
+        g: render_clamp_f32(g + 0.5, 0.0, 255.0).to_u8()
+        b: render_clamp_f32(b + 0.5, 0.0, 255.0).to_u8()
+        a: render_clamp_f32(a + 0.5, 0.0, 255.0).to_u8()
     }
 }
 
@@ -222,18 +222,18 @@ pub fn framebuffer_fill_rect(
 }
 
 /// Signed half-space edge function for point (px, py) against directed edge a -> b.
-pub fn edge_function(ax: f32, ay: f32, bx: f32, by: f32, px: f32, py: f32) -> f32 {
+pub fn sw_edge_function(ax: f32, ay: f32, bx: f32, by: f32, px: f32, py: f32) -> f32 {
     (bx - ax) * (py - ay) - (by - ay) * (px - ax)
 }
 
 /// Top-left fill rule predicate for positive-area screen-space edges (Y down).
-pub fn is_top_left_edge(ax: f32, ay: f32, bx: f32, by: f32) -> bool {
+pub fn sw_is_top_left_edge(ax: f32, ay: f32, bx: f32, by: f32) -> bool {
     let dx = bx - ax
     let dy = by - ay
     (dy == 0.0 && dx > 0.0) || (dy < 0.0)
 }
 
-fn floor_to_i32(v: f32) -> i32 {
+fn sw_floor_to_i32(v: f32) -> i32 {
     let i = v.to_i32()
     if (i.to_f32() > v) {
         i - 1
@@ -242,7 +242,7 @@ fn floor_to_i32(v: f32) -> i32 {
     }
 }
 
-fn ceil_to_i32(v: f32) -> i32 {
+fn sw_ceil_to_i32(v: f32) -> i32 {
     let i = v.to_i32()
     if (i.to_f32() < v) {
         i + 1
@@ -251,12 +251,12 @@ fn ceil_to_i32(v: f32) -> i32 {
     }
 }
 
-fn min3_f32(a: f32, b: f32, c: f32) -> f32 {
+fn sw_min3_f32(a: f32, b: f32, c: f32) -> f32 {
     let m = if (a < b) { a } else { b }
     if (m < c) { m } else { c }
 }
 
-fn max3_f32(a: f32, b: f32, c: f32) -> f32 {
+fn sw_max3_f32(a: f32, b: f32, c: f32) -> f32 {
     let m = if (a > b) { a } else { b }
     if (m > c) { m } else { c }
 }
@@ -281,7 +281,7 @@ pub fn framebuffer_draw_triangle_2d(
     let d1 = z1
     let d2 = z2
 
-    let area = edge_function(v0.x, v0.y, v1.x, v1.y, v2.x, v2.y)
+    let area = sw_edge_function(v0.x, v0.y, v1.x, v1.y, v2.x, v2.y)
     if (area == 0.0) {
         return
     }
@@ -302,19 +302,19 @@ pub fn framebuffer_draw_triangle_2d(
         return
     }
 
-    let raw_min_x = floor_to_i32(min3_f32(v0.x, v1.x, v2.x))
-    let raw_min_y = floor_to_i32(min3_f32(v0.y, v1.y, v2.y))
-    let raw_max_x = ceil_to_i32(max3_f32(v0.x, v1.x, v2.x))
-    let raw_max_y = ceil_to_i32(max3_f32(v0.y, v1.y, v2.y))
+    let raw_min_x = sw_floor_to_i32(sw_min3_f32(v0.x, v1.x, v2.x))
+    let raw_min_y = sw_floor_to_i32(sw_min3_f32(v0.y, v1.y, v2.y))
+    let raw_max_x = sw_ceil_to_i32(sw_max3_f32(v0.x, v1.x, v2.x))
+    let raw_max_y = sw_ceil_to_i32(sw_max3_f32(v0.y, v1.y, v2.y))
 
     let min_x = if (raw_min_x < 0) { 0 } else { raw_min_x }
     let min_y = if (raw_min_y < 0) { 0 } else { raw_min_y }
     let end_x = if (raw_max_x > max_x) { max_x } else { raw_max_x }
     let end_y = if (raw_max_y > max_y) { max_y } else { raw_max_y }
 
-    let tl0 = is_top_left_edge(v1.x, v1.y, v2.x, v2.y)
-    let tl1 = is_top_left_edge(v2.x, v2.y, v0.x, v0.y)
-    let tl2 = is_top_left_edge(v0.x, v0.y, v1.x, v1.y)
+    let tl0 = sw_is_top_left_edge(v1.x, v1.y, v2.x, v2.y)
+    let tl1 = sw_is_top_left_edge(v2.x, v2.y, v0.x, v0.y)
+    let tl2 = sw_is_top_left_edge(v0.x, v0.y, v1.x, v1.y)
 
     let py = min_y
     while (py <= end_y) {
@@ -322,9 +322,9 @@ pub fn framebuffer_draw_triangle_2d(
         let px = min_x
         while (px <= end_x) {
             let sample_x = px.to_f32() + 0.5
-            let e0 = edge_function(v1.x, v1.y, v2.x, v2.y, sample_x, sample_y)
-            let e1 = edge_function(v2.x, v2.y, v0.x, v0.y, sample_x, sample_y)
-            let e2 = edge_function(v0.x, v0.y, v1.x, v1.y, sample_x, sample_y)
+            let e0 = sw_edge_function(v1.x, v1.y, v2.x, v2.y, sample_x, sample_y)
+            let e1 = sw_edge_function(v2.x, v2.y, v0.x, v0.y, sample_x, sample_y)
+            let e2 = sw_edge_function(v0.x, v0.y, v1.x, v1.y, sample_x, sample_y)
 
             let inside0 = (e0 > 0.0) || (e0 == 0.0 && tl0)
             let inside1 = (e1 > 0.0) || (e1 == 0.0 && tl1)
@@ -348,7 +348,7 @@ pub fn framebuffer_draw_triangle_2d(
 }
 
 /// Safe sqrt via Newton-Raphson for pure Blood f32 determinism without extra deps.
-fn f32_sqrt_approx(x: f32) -> f32 {
+fn sw_sqrt_f32(x: f32) -> f32 {
     if (x <= 0.0) {
         return 0.0
     }
@@ -361,12 +361,12 @@ fn f32_sqrt_approx(x: f32) -> f32 {
     g
 }
 
-fn vec3_normalize_safe(v: Vec3) -> Vec3 {
+fn sw_vec3_normalize_safe(v: Vec3) -> Vec3 {
     let len_sq = vec3_len_sq(v)
     if (len_sq <= 0.000001) {
         return vec3_zero()
     }
-    let inv_len = 1.0 / f32_sqrt_approx(len_sq)
+    let inv_len = 1.0 / sw_sqrt_f32(len_sq)
     vec3_scale(v, inv_len)
 }
 
@@ -380,15 +380,15 @@ pub fn lambert_shade(
     intensity: f32,
     ambient: f32,
 ) -> Color4 {
-    let n = vec3_normalize_safe(normal)
-    let l = vec3_normalize_safe(light_dir)
+    let n = sw_vec3_normalize_safe(normal)
+    let l = sw_vec3_normalize_safe(light_dir)
     let raw_ndotl = vec3_dot(n, l)
     let ndotl = if (raw_ndotl < 0.0) { 0.0 } else { raw_ndotl }
     let diffuse = ndotl * intensity
-    let r = clamp_f32(base_color.r * (ambient + light_color.r * diffuse), 0.0, 1.0)
-    let g = clamp_f32(base_color.g * (ambient + light_color.g * diffuse), 0.0, 1.0)
-    let b = clamp_f32(base_color.b * (ambient + light_color.b * diffuse), 0.0, 1.0)
-    color4(r, g, b, clamp_f32(base_color.a, 0.0, 1.0))
+    let r = render_clamp_f32(base_color.r * (ambient + light_color.r * diffuse), 0.0, 1.0)
+    let g = render_clamp_f32(base_color.g * (ambient + light_color.g * diffuse), 0.0, 1.0)
+    let b = render_clamp_f32(base_color.b * (ambient + light_color.b * diffuse), 0.0, 1.0)
+    color4(r, g, b, render_clamp_f32(base_color.a, 0.0, 1.0))
 }
 
 /// Lambert shading driven by WP-0 LightDesc for directional, point, and spot lights (FR-REN-007, A2).
