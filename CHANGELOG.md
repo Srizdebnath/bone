@@ -26,3 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **WP-10 Linux Platform** (`origin/feat/platform-linux`): Added headless window, X11/Wayland backend configs, and platform tests.
 - **WP-11 Render Backends** (`origin/feat/render-backends`): Added OpenGL and Vulkan backend implementations and backend tests.
 - **WP-12 Samples & Docs** (`origin/feat/samples-docs`): Added `docs/guides/getting-started.md`, `samples/pong2d`, and `samples/arena3d` simulations with tests.
+
+### Wave 3 — Hardening, Real Sample Binaries & Audit (`WP-14..WP-16`)
+- Wired `samples/pong2d/main.blood` and `samples/arena3d/main.blood` to execute real 10-frame headless simulations (`blood run pong2d.main` and `blood run arena3d.main` both exit `0`).
+- Eliminated all **10 `blood lint` warnings** (0 warnings remaining; `scene_json_escape`/`scene_json_encode`/`scene_json_to_bnsc_envelope` return typed `Result<..., BoneError>`, dead `fbx_count_str` removed, `@derive(Copy)` added to `ErrorKind` and `TextureFormat`, 16 obsolete `.gitkeep`s removed).
+- Added 7 new unit tests across `core`, `input`, `audio`, `physics/p2d`, and `physics/p3d` covering previously untested public APIs (**97/97** tests passing).
+- Hardened `.github/workflows/ci.yml` with strict `blood lint` and real `pong2d.main` / `arena3d.main` build + run smoke checks.
+- Added honest implementation audit matrix in `docs/architecture/IMPLEMENTATION-STATUS.md`.
