@@ -1,0 +1,171 @@
+// Bone WP-8 Unit Tests — JSON Scene Serialization & BNSC Envelope Bridge
+
+test "scene json encodes empty scene and validates schema version" {
+    let scene: SceneData = scene_data_empty("EmptyWorld")
+    let json: str = scene_json_encode(scene)
+    assert json == "{\"schema_version\":1,\"name\":\"EmptyWorld\",\"objects\":[],\"assets\":[]}"
+
+    match (scene_json_validate_basic(json)) {
+        .Ok(ver) => {
+            assert ver == SCENE_SCHEMA_VERSION
+        }
+        .Err(_e) => {
+            assert false
+        }
+    }
+}
+
+test "scene json encodes multi-object hierarchy with components and props" {
+    let scene: SceneData = scene_data_empty("Level1")
+    let root: GameObjectData = game_object_data_default(1, "Root")
+    root.tag = "world"
+
+    let child: GameObjectData = game_object_data_default(2, "Player")
+    child.parent_id = .Some(1)
+    child.tag = "hero"
+    child.pos_x = 1.5
+    child.pos_y = 2.0
+    child.pos_z = 3.0
+    child.active = false
+
+    let props: Vec<PropEntry> = [
+        PropEntry { key: "grounded", value: .Bool(true) }
+        PropEntry { key: "hp", value: .I64(100) }
+        PropEntry { key: "speed", value: .F32(5.5) }
+        PropEntry { key: "label", value: .Text("hero\"1") }
+        PropEntry { key: "sprite", value: .AssetRef("textures/hero.png") }
+    ]
+    let comp: ComponentData = ComponentData {
+        type_name: "CharacterController"
+        enabled: true
+        props: props
+    }
+    child.components.push(comp)
+    scene.objects.push(root)
+    scene.objects.push(child)
+    scene.assets.push("textures/hero.png")
+    scene.assets.push("audio/jump.wav")
+
+    let json: str = scene_json_encode(scene)
+    assert json.contains("\"schema_version\":1")
+    assert json.contains("\"name\":\"Level1\"")
+    assert json.contains("\"id\":1,\"parent_id\":null")
+    assert json.contains("\"id\":2,\"parent_id\":1")
+    assert json.contains("\"type_name\":\"CharacterController\"")
+    assert json.contains("\"key\":\"grounded\",\"value\":{\"type\":\"bool\",\"value\":true}")
+    assert json.contains("\"key\":\"hp\",\"value\":{\"type\":\"i64\",\"value\":100}")
+    assert json.contains("\"key\":\"label\",\"value\":{\"type\":\"text\",\"value\":\"hero\\\"1\"}")
+    assert json.contains("\"key\":\"sprite\",\"value\":{\"type\":\"asset_ref\",\"value\":\"textures/hero.png\"}")
+    assert json.contains("\"assets\":[\"textures/hero.png\",\"audio/jump.wav\"]")
+
+    match (scene_json_validate_basic(json)) {
+        .Ok(ver) => { assert ver == SCENE_SCHEMA_VERSION }
+        .Err(_e) => { assert false }
+    }
+}
+
+test "scene json escapes quotes backslashes and control characters" {
+    let raw: str = "a\"b\\c\nd\re\tf"
+    let escaped: str = scene_json_escape(raw)
+    assert escaped == "a\\\"b\\\\c\\nd\\re\\tf"
+
+    let scene: SceneData = scene_data_empty("line1\n\"line2\"\\end")
+    let json: str = scene_json_encode(scene)
+    assert json.contains("\"name\":\"line1\\n\\\"line2\\\"\\\\end\"")
+
+    match (scene_json_validate_basic(json)) {
+        .Ok(ver) => { assert ver == SCENE_SCHEMA_VERSION }
+        .Err(_e) => { assert false }
+    }
+}
+
+test "scene json validator rejects invalid truncated and wrong-version input" {
+    // Empty input
+    match (scene_json_validate_basic("")) {
+        .Ok(_v) => { assert false }
+        .Err(e) => { assert e.kind == .InvalidJson }
+    }
+
+    // Missing root '{'
+    match (scene_json_validate_basic("[]")) {
+        .Ok(_v) => { assert false }
+        .Err(e) => { assert e.kind == .InvalidJson }
+    }
+
+    // Truncated object
+    match (scene_json_validate_basic("{\"schema_version\":1")) {
+        .Ok(_v) => { assert false }
+        .Err(e) => { assert e.kind == .InvalidJson }
+    }
+
+    // Unterminated string
+    match (scene_json_validate_basic("{\"schema_version\":1,\"name\":\"unterminated}")) {
+        .Ok(_v) => { assert false }
+        .Err(e) => { assert e.kind == .InvalidJson }
+    }
+
+    // Unmatched closing bracket
+    match (scene_json_validate_basic("{\"schema_version\":1,\"objects\":[]]}")) {
+        .Ok(_v) => { assert false }
+        .Err(e) => { assert e.kind == .InvalidJson }
+    }
+
+    // Missing schema_version
+    match (scene_json_validate_basic("{\"name\":\"NoVersion\",\"objects\":[]}")) {
+        .Ok(_v) => { assert false }
+        .Err(e) => { assert e.kind == .InvalidJson }
+    }
+
+    // Wrong schema_version
+    match (scene_json_validate_basic("{\"schema_version\":99,\"name\":\"Future\"}")) {
+        .Ok(_v) => { assert false }
+        .Err(e) => { assert e.kind == .InvalidJson }
+    }
+
+    // Trailing garbage after root '}'
+    match (scene_json_validate_basic("{\"schema_version\":1} extra")) {
+        .Ok(_v) => { assert false }
+        .Err(e) => { assert e.kind == .InvalidJson }
+    }
+}
+
+test "scene json wraps into bnsc envelope and round-trips with crc32 verification" {
+    let scene: SceneData = scene_data_empty("EnvelopeScene")
+    let obj: GameObjectData = game_object_data_default(7, "Crate")
+    scene.objects.push(obj)
+
+    let expected_json: str = scene_json_encode(scene)
+    let expected_bytes: Vec<u8> = std.bytes.of_str(expected_json)
+    let expected_crc: u32 = bnsc_crc32(expected_bytes)
+
+    let envelope: Vec<u8> = scene_json_to_bnsc_envelope(scene)
+    assert envelope.len() == BNSC_HEADER_SIZE + expected_bytes.len()
+
+    // Direct unwrap via bnsc_decode_envelope
+    match (bnsc_decode_envelope(envelope)) {
+        .Ok(decoded) => {
+            assert decoded.header.schema_version == SCENE_SCHEMA_VERSION
+            assert decoded.header.section_count == 1
+            assert decoded.header.payload_len == expected_bytes.len().to_u32()
+            assert decoded.header.crc32 == expected_crc
+            assert decoded.payload.len() == expected_bytes.len()
+        }
+        .Err(_e) => { assert false }
+    }
+
+    // Full round-trip back to validated JSON string
+    match (scene_json_from_bnsc_envelope(envelope)) {
+        .Ok(round_tripped) => {
+            assert round_tripped == expected_json
+        }
+        .Err(_e) => { assert false }
+    }
+
+    // Corrupted payload must fail CRC32 check
+    let corrupted: Vec<u8> = envelope.clone()
+    corrupted[BNSC_HEADER_SIZE] = 88
+    match (scene_json_from_bnsc_envelope(corrupted)) {
+        .Ok(_s) => { assert false }
+        .Err(e) => { assert e.kind == .InvalidBinaryCache }
+    }
+}
