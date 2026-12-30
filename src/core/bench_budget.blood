@@ -1,0 +1,77 @@
+// Bone Core — Performance Budget Checker (NFR-PERF-001, NFR-PERF-002, NFR-PERF-003, A6)
+// Evaluates per-frame subsystem timings, render stats, and binary scene load times
+// against the 60 Hz frame budget constants defined in rhi.blood.
+
+/// Maximum allowed binary scene load time in milliseconds (NFR-PERF-003).
+pub const BUDGET_BINARY_LOAD_MAX_MS: u64 = 500
+
+/// Measured per-frame subsystem timings in microseconds (NFR-PERF-002, A6).
+@derive(Copy, Eq)
+pub struct FrameTimingsUs {
+    pub render_us: u64
+    pub physics_us: u64
+    pub audio_us: u64
+    pub logic_us: u64
+}
+
+/// Specific performance budget category that was exceeded.
+@derive(Copy, Eq)
+pub enum BudgetViolation {
+    None
+    Render
+    Physics
+    Audio
+    Logic
+    Total
+    BinaryLoad
+}
+
+/// Result of evaluating a single frame's subsystem timings against the frame budget.
+pub struct BudgetReport {
+    pub total_us: u64
+    pub within_budget: bool
+    pub violations: Vec<BudgetViolation>
+}
+
+/// Evaluates subsystem and total frame timings against the 60 Hz (16,666 us) budgets.
+pub fn budget_evaluate_frame(timings: FrameTimingsUs) -> BudgetReport {
+    let total_us: u64 = timings.render_us + timings.physics_us + timings.audio_us + timings.logic_us
+    let violations: Vec<BudgetViolation> = []
+
+    if (timings.render_us > BUDGET_RENDER_US) {
+        violations.push(.Render)
+    }
+    if (timings.physics_us > BUDGET_PHYSICS_US) {
+        violations.push(.Physics)
+    }
+    if (timings.audio_us > BUDGET_AUDIO_US) {
+        violations.push(.Audio)
+    }
+    if (timings.logic_us > BUDGET_LOGIC_US) {
+        violations.push(.Logic)
+    }
+    if (total_us > BUDGET_TOTAL_US) {
+        violations.push(.Total)
+    }
+
+    let within_budget = violations.len() == 0
+    BudgetReport {
+        total_us: total_us
+        within_budget: within_budget
+        violations: violations
+    }
+}
+
+/// Returns Ok(()) when binary scene load time is strictly under 500 ms,
+/// or a typed BoneError with ErrorKind.BudgetExceeded otherwise.
+pub fn budget_check_binary_load_ms(load_ms: u64) -> Result<(), BoneError> {
+    if (load_ms >= BUDGET_BINARY_LOAD_MAX_MS) {
+        return .Err(bone_error(.BudgetExceeded, "assets", "binary scene load exceeded 500 ms budget"))
+    }
+    .Ok(())
+}
+
+/// Returns true when renderer frame time is within BUDGET_RENDER_US.
+pub fn budget_evaluate_render_stats(stats: FrameStats) -> bool {
+    stats.frame_time_us <= BUDGET_RENDER_US
+}

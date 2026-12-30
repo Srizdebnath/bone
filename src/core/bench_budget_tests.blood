@@ -1,0 +1,141 @@
+// Bone WP-31 Unit Tests — Performance Budget Checker (NFR-PERF-001, NFR-PERF-002, NFR-PERF-003, A6)
+
+fn budget_test_has_violation(report: BudgetReport, kind: BudgetViolation) -> bool {
+    let i: u64 = 0
+    while (i < report.violations.len()) {
+        if (report.violations[i] == kind) {
+            return true
+        }
+        i = i + 1
+    }
+    false
+}
+
+test "all subsystems within budget produce clean report" {
+    let t = FrameTimingsUs {
+        render_us: 6000
+        physics_us: 2500
+        audio_us: 500
+        logic_us: 2000
+    }
+    let report = budget_evaluate_frame(t)
+    assert report.within_budget
+    assert report.total_us == 11000
+    assert report.violations.len() == 0
+}
+
+test "exact subsystem boundaries are within budget" {
+    let t = FrameTimingsUs {
+        render_us: BUDGET_RENDER_US
+        physics_us: BUDGET_PHYSICS_US
+        audio_us: BUDGET_AUDIO_US
+        logic_us: BUDGET_LOGIC_US
+    }
+    let report = budget_evaluate_frame(t)
+    assert report.within_budget
+    assert report.total_us == BUDGET_RENDER_US + BUDGET_PHYSICS_US + BUDGET_AUDIO_US + BUDGET_LOGIC_US
+    assert report.total_us <= BUDGET_TOTAL_US
+    assert report.violations.len() == 0
+}
+
+test "individual render overrun reports Render violation" {
+    let t = FrameTimingsUs {
+        render_us: BUDGET_RENDER_US + 1
+        physics_us: 1000
+        audio_us: 200
+        logic_us: 1000
+    }
+    let report = budget_evaluate_frame(t)
+    assert !report.within_budget
+    assert report.violations.len() == 1
+    assert report.violations[0] == .Render
+}
+
+test "individual physics overrun reports Physics violation" {
+    let t = FrameTimingsUs {
+        render_us: 2000
+        physics_us: BUDGET_PHYSICS_US + 1
+        audio_us: 200
+        logic_us: 1000
+    }
+    let report = budget_evaluate_frame(t)
+    assert !report.within_budget
+    assert report.violations.len() == 1
+    assert report.violations[0] == .Physics
+}
+
+test "individual audio overrun reports Audio violation" {
+    let t = FrameTimingsUs {
+        render_us: 2000
+        physics_us: 1000
+        audio_us: BUDGET_AUDIO_US + 1
+        logic_us: 1000
+    }
+    let report = budget_evaluate_frame(t)
+    assert !report.within_budget
+    assert report.violations.len() == 1
+    assert report.violations[0] == .Audio
+}
+
+test "individual logic overrun reports Logic violation" {
+    let t = FrameTimingsUs {
+        render_us: 2000
+        physics_us: 1000
+        audio_us: 200
+        logic_us: BUDGET_LOGIC_US + 1
+    }
+    let report = budget_evaluate_frame(t)
+    assert !report.within_budget
+    assert report.violations.len() == 1
+    assert report.violations[0] == .Logic
+}
+
+test "total budget overrun is recorded when combined frame exceeds 16666 us" {
+    let t = FrameTimingsUs {
+        render_us: BUDGET_RENDER_US + 100
+        physics_us: BUDGET_PHYSICS_US
+        audio_us: BUDGET_AUDIO_US
+        logic_us: BUDGET_LOGIC_US
+    }
+    let report = budget_evaluate_frame(t)
+    assert !report.within_budget
+    assert report.total_us == 16700
+    assert report.total_us > BUDGET_TOTAL_US
+    assert report.violations.len() == 2
+    assert budget_test_has_violation(report, .Render)
+    assert budget_test_has_violation(report, .Total)
+}
+
+test "binary scene load time budget accepts under 500 ms and rejects 500 ms or more" {
+    let ok_zero = budget_check_binary_load_ms(0)
+    assert ok_zero.is_ok()
+
+    let ok_max = budget_check_binary_load_ms(BUDGET_BINARY_LOAD_MAX_MS - 1)
+    assert ok_max.is_ok()
+
+    let err_exact = budget_check_binary_load_ms(BUDGET_BINARY_LOAD_MAX_MS)
+    match (err_exact) {
+        .Ok(_) => assert false
+        .Err(e) => {
+            assert e.kind == .BudgetExceeded
+        }
+    }
+
+    let err_over = budget_check_binary_load_ms(BUDGET_BINARY_LOAD_MAX_MS + 250)
+    match (err_over) {
+        .Ok(_) => assert false
+        .Err(e) => {
+            assert e.kind == .BudgetExceeded
+        }
+    }
+}
+
+test "render stats frame time check respects BUDGET_RENDER_US boundary" {
+    let stats_ok = frame_stats_new(.Software)
+    stats_ok.frame_time_us = BUDGET_RENDER_US
+    assert budget_evaluate_render_stats(stats_ok)
+
+    let stats_over = frame_stats_new(.Software)
+    stats_over.frame_time_us = BUDGET_RENDER_US + 1
+    assert !budget_evaluate_render_stats(stats_over)
+}
