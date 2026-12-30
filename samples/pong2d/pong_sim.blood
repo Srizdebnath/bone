@@ -1,0 +1,263 @@
+// Bone 2D Sample Game — Headless Pong Simulation (FR-TOL-002, M4)
+// Reuses bone's RigidBody2D, InputState, Camera, SpriteRenderer, and Framebuffer.
+
+pub const PONG_COURT_WIDTH: f32 = 160.0
+pub const PONG_COURT_HEIGHT: f32 = 90.0
+pub const PONG_PADDLE_HALF_W: f32 = 2.0
+pub const PONG_PADDLE_HALF_H: f32 = 10.0
+pub const PONG_PADDLE_SPEED: f32 = 60.0
+pub const PONG_BALL_RADIUS: f32 = 2.0
+pub const PONG_BALL_SPEED_X: f32 = 55.0
+pub const PONG_BALL_SPEED_Y: f32 = 24.0
+pub const PONG_WALL_HALF_H: f32 = 2.0
+pub const PONG_FB_WIDTH: u32 = 160
+pub const PONG_FB_HEIGHT: u32 = 90
+
+/// Headless simulation state for a two-paddle 2D Pong match.
+@derive(Copy, Eq)
+pub struct PongState {
+    pub ball: RigidBody2D
+    pub left_paddle: RigidBody2D
+    pub right_paddle: RigidBody2D
+    pub top_wall: RigidBody2D
+    pub bottom_wall: RigidBody2D
+    pub score_left: u32
+    pub score_right: u32
+    pub frame_count: u64
+    pub rally_hits: u32
+}
+
+/// Clamps an f32 value to the inclusive range [lo, hi].
+pub fn pong_clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if (v < lo) {
+        lo
+    } else if (v > hi) {
+        hi
+    } else {
+        v
+    }
+}
+
+/// Creates a fresh Pong match with centered ball and paddles.
+pub fn pong_state_new() -> PongState {
+    let mid_x = PONG_COURT_WIDTH * 0.5
+    let mid_y = PONG_COURT_HEIGHT * 0.5
+
+    let ball = rigid_body2d_dynamic_circle(1, vec2(mid_x, mid_y), PONG_BALL_RADIUS, 1.0)
+    ball.velocity = vec2(PONG_BALL_SPEED_X, PONG_BALL_SPEED_Y)
+    ball.gravity_scale = 0.0
+    ball.restitution = 1.0
+    ball.friction = 0.0
+    ball.fixed_rotation = true
+
+    let left_paddle = rigid_body2d_kinematic_box(2, vec2(8.0, mid_y), PONG_PADDLE_HALF_W, PONG_PADDLE_HALF_H)
+    left_paddle.restitution = 1.0
+    left_paddle.friction = 0.0
+
+    let right_paddle = rigid_body2d_kinematic_box(3, vec2(PONG_COURT_WIDTH - 8.0, mid_y), PONG_PADDLE_HALF_W, PONG_PADDLE_HALF_H)
+    right_paddle.restitution = 1.0
+    right_paddle.friction = 0.0
+
+    let top_wall = rigid_body2d_static_box(4, vec2(mid_x, -PONG_WALL_HALF_H), mid_x, PONG_WALL_HALF_H)
+    top_wall.restitution = 1.0
+    top_wall.friction = 0.0
+
+    let bottom_wall = rigid_body2d_static_box(5, vec2(mid_x, PONG_COURT_HEIGHT + PONG_WALL_HALF_H), mid_x, PONG_WALL_HALF_H)
+    bottom_wall.restitution = 1.0
+    bottom_wall.friction = 0.0
+
+    PongState {
+        ball: ball
+        left_paddle: left_paddle
+        right_paddle: right_paddle
+        top_wall: top_wall
+        bottom_wall: bottom_wall
+        score_left: 0
+        score_right: 0
+        frame_count: 0
+        rally_hits: 0
+    }
+}
+
+/// Resets the ball to court center moving horizontally in the sign of `dir_x`.
+pub fn pong_reset_ball(mut state: PongState, dir_x: f32) {
+    let sign: f32 = if (dir_x < 0.0) { -1.0 } else { 1.0 }
+    state.ball.position = vec2(PONG_COURT_WIDTH * 0.5, PONG_COURT_HEIGHT * 0.5)
+    state.ball.velocity = vec2(PONG_BALL_SPEED_X * sign, PONG_BALL_SPEED_Y)
+    state.ball.force = vec2_zero()
+}
+
+/// Reads W/S (left paddle) and Up/Down (right paddle) from `InputState`.
+pub fn pong_apply_input(mut state: PongState, input: InputState) {
+    let left_vy: f32 = 0.0
+    if (input_key_down(input, .W)) {
+        left_vy -= PONG_PADDLE_SPEED
+    }
+    if (input_key_down(input, .S)) {
+        left_vy += PONG_PADDLE_SPEED
+    }
+    state.left_paddle.velocity = vec2(0.0, left_vy)
+
+    let right_vy: f32 = 0.0
+    if (input_key_down(input, .Up)) {
+        right_vy -= PONG_PADDLE_SPEED
+    }
+    if (input_key_down(input, .Down)) {
+        right_vy += PONG_PADDLE_SPEED
+    }
+    state.right_paddle.velocity = vec2(0.0, right_vy)
+}
+
+/// Clamps a paddle vertically so it remains strictly inside the court.
+pub fn pong_clamp_paddle(mut paddle: RigidBody2D) {
+    let min_y = PONG_PADDLE_HALF_H
+    let max_y = PONG_COURT_HEIGHT - PONG_PADDLE_HALF_H
+    paddle.position = vec2(paddle.position.x, pong_clamp_f32(paddle.position.y, min_y, max_y))
+}
+
+/// Steps the Pong simulation by `dt` seconds with deterministic 2D physics.
+pub fn pong_step(mut state: PongState, input: InputState, dt: f32) {
+    if (dt <= 0.0) {
+        return
+    }
+    let zero_gravity = vec2_zero()
+    pong_apply_input(mut state, input)
+
+    rigid_body2d_integrate(mut state.left_paddle, zero_gravity, dt)
+    rigid_body2d_integrate(mut state.right_paddle, zero_gravity, dt)
+    pong_clamp_paddle(mut state.left_paddle)
+    pong_clamp_paddle(mut state.right_paddle)
+
+    rigid_body2d_integrate(mut state.ball, zero_gravity, dt)
+
+    // Top and bottom wall bounces via bone's narrowphase + impulse solver.
+    match detect_collision2d(state.ball, state.top_wall, 0, 1) {
+        .Some(m) => {
+            resolve_contact_impulse2d(mut state.ball, mut state.top_wall, m)
+            resolve_contact_position2d(mut state.ball, mut state.top_wall, m)
+            if (state.ball.velocity.y < 0.0) {
+                state.ball.velocity = vec2(state.ball.velocity.x, -state.ball.velocity.y)
+            }
+        }
+        .None => {}
+    }
+
+    match detect_collision2d(state.ball, state.bottom_wall, 0, 2) {
+        .Some(m) => {
+            resolve_contact_impulse2d(mut state.ball, mut state.bottom_wall, m)
+            resolve_contact_position2d(mut state.ball, mut state.bottom_wall, m)
+            if (state.ball.velocity.y > 0.0) {
+                state.ball.velocity = vec2(state.ball.velocity.x, -state.ball.velocity.y)
+            }
+        }
+        .None => {}
+    }
+
+    // Paddle bounces via bone's narrowphase + impulse solver.
+    match detect_collision2d(state.ball, state.left_paddle, 0, 3) {
+        .Some(m) => {
+            resolve_contact_impulse2d(mut state.ball, mut state.left_paddle, m)
+            resolve_contact_position2d(mut state.ball, mut state.left_paddle, m)
+            if (state.ball.velocity.x < 0.0) {
+                state.ball.velocity = vec2(-state.ball.velocity.x, state.ball.velocity.y)
+            }
+            state.rally_hits += 1
+        }
+        .None => {}
+    }
+
+    match detect_collision2d(state.ball, state.right_paddle, 0, 4) {
+        .Some(m) => {
+            resolve_contact_impulse2d(mut state.ball, mut state.right_paddle, m)
+            resolve_contact_position2d(mut state.ball, mut state.right_paddle, m)
+            if (state.ball.velocity.x > 0.0) {
+                state.ball.velocity = vec2(-state.ball.velocity.x, state.ball.velocity.y)
+            }
+            state.rally_hits += 1
+        }
+        .None => {}
+    }
+
+    // Scoring when the ball exits left or right court edges.
+    if (state.ball.position.x + PONG_BALL_RADIUS < 0.0) {
+        state.score_right += 1
+        pong_reset_ball(mut state, 1.0)
+    } else if (state.ball.position.x - PONG_BALL_RADIUS > PONG_COURT_WIDTH) {
+        state.score_left += 1
+        pong_reset_ball(mut state, -1.0)
+    }
+
+    state.frame_count += 1
+}
+
+/// Returns true while the ball center is inside the playable court bounds.
+pub fn pong_is_ball_in_court(state: PongState) -> bool {
+    state.ball.position.x >= 0.0 &&
+    state.ball.position.x <= PONG_COURT_WIDTH &&
+    state.ball.position.y >= 0.0 &&
+    state.ball.position.y <= PONG_COURT_HEIGHT
+}
+
+/// Renders paddles, ball, and center net into a software `Framebuffer`.
+pub fn pong_render(state: PongState, mut fb: Framebuffer) {
+    let cam = camera_ortho(PONG_COURT_HEIGHT * 0.5, fb.width, fb.height)
+    framebuffer_begin_frame(mut fb, cam)
+
+    let sr = sprite_renderer_new()
+    let white = color4_white()
+    let dim = color4(0.35, 0.35, 0.4, 1.0)
+
+    // Dashed center line.
+    let net_y: f32 = 4.0
+    let net_idx: u32 = 0
+    while (net_y < PONG_COURT_HEIGHT) {
+        let net_sprite = sprite_instance_new(
+            vec2(PONG_COURT_WIDTH * 0.5 - 1.0, net_y)
+            vec2(2.0, 5.0)
+            rect_unit()
+            dim
+            sprite_sort_key_new(0, 0.8, net_idx, 100 + net_idx)
+        )
+        sprite_renderer_push(mut sr, net_sprite)
+        net_y += 10.0
+        net_idx += 1
+    }
+
+    // Left paddle.
+    sprite_renderer_push(
+        mut sr
+        sprite_instance_new(
+            vec2(state.left_paddle.position.x - PONG_PADDLE_HALF_W, state.left_paddle.position.y - PONG_PADDLE_HALF_H)
+            vec2(PONG_PADDLE_HALF_W * 2.0, PONG_PADDLE_HALF_H * 2.0)
+            rect_unit()
+            white
+            sprite_sort_key_new(1, 0.5, 0, state.left_paddle.id)
+        )
+    )
+
+    // Right paddle.
+    sprite_renderer_push(
+        mut sr
+        sprite_instance_new(
+            vec2(state.right_paddle.position.x - PONG_PADDLE_HALF_W, state.right_paddle.position.y - PONG_PADDLE_HALF_H)
+            vec2(PONG_PADDLE_HALF_W * 2.0, PONG_PADDLE_HALF_H * 2.0)
+            rect_unit()
+            white
+            sprite_sort_key_new(1, 0.5, 1, state.right_paddle.id)
+        )
+    )
+
+    // Ball.
+    sprite_renderer_push(
+        mut sr
+        sprite_instance_new(
+            vec2(state.ball.position.x - PONG_BALL_RADIUS, state.ball.position.y - PONG_BALL_RADIUS)
+            vec2(PONG_BALL_RADIUS * 2.0, PONG_BALL_RADIUS * 2.0)
+            rect_unit()
+            white
+            sprite_sort_key_new(2, 0.2, 0, state.ball.id)
+        )
+    )
+
+    framebuffer_render_sprites(mut fb, mut sr)
+}

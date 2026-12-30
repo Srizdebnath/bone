@@ -1,0 +1,105 @@
+// Bone 2D Sample Game — Pong Simulation & Rendering Tests (FR-TOL-002)
+
+test "pong paddles respond to input and stay clamped" {
+    let state = pong_state_new()
+    let input = input_state_new()
+    let start_left_y = state.left_paddle.position.y
+    let start_right_y = state.right_paddle.position.y
+
+    input_inject_event(mut input, .KeyDown(.W))
+    input_inject_event(mut input, .KeyDown(.Down))
+    input_begin_frame(mut input)
+
+    let i: u32 = 0
+    while (i < 10) {
+        pong_step(mut state, input, FIXED_DT_F32)
+        i += 1
+    }
+
+    assert state.left_paddle.position.y < start_left_y
+    assert state.right_paddle.position.y > start_right_y
+
+    // Drive paddles well past court edges to verify clamping.
+    let j: u32 = 0
+    while (j < 200) {
+        pong_step(mut state, input, FIXED_DT_F32)
+        j += 1
+    }
+
+    assert state.left_paddle.position.y == PONG_PADDLE_HALF_H
+    assert state.right_paddle.position.y == PONG_COURT_HEIGHT - PONG_PADDLE_HALF_H
+}
+
+test "pong ball bounces off top wall and paddles" {
+    let state = pong_state_new()
+    let input = input_state_new()
+
+    // Force ball upward toward top wall.
+    state.ball.position = vec2(PONG_COURT_WIDTH * 0.5, 3.0)
+    state.ball.velocity = vec2(20.0, -50.0)
+
+    let i: u32 = 0
+    while (i < 15) {
+        pong_step(mut state, input, FIXED_DT_F32)
+        i += 1
+    }
+
+    assert state.ball.velocity.y > 0.0
+    assert pong_is_ball_in_court(state)
+
+    // Force ball into left paddle horizontally.
+    state.left_paddle.position = vec2(8.0, PONG_COURT_HEIGHT * 0.5)
+    state.ball.position = vec2(12.5, PONG_COURT_HEIGHT * 0.5)
+    state.ball.velocity = vec2(-60.0, 0.0)
+
+    let k: u32 = 0
+    while (k < 10) {
+        pong_step(mut state, input, FIXED_DT_F32)
+        k += 1
+    }
+
+    assert state.ball.velocity.x > 0.0
+    assert state.rally_hits >= 1
+}
+
+test "pong scoring increments and resets ball" {
+    let state = pong_state_new()
+    let input = input_state_new()
+
+    state.ball.position = vec2(PONG_COURT_WIDTH + 1.0, PONG_COURT_HEIGHT * 0.5)
+    state.ball.velocity = vec2(80.0, 0.0)
+    pong_step(mut state, input, FIXED_DT_F32)
+
+    assert state.score_left == 1
+    assert state.score_right == 0
+    assert state.ball.position.x == PONG_COURT_WIDTH * 0.5
+    assert state.ball.velocity.x < 0.0
+
+    state.ball.position = vec2(-1.0, PONG_COURT_HEIGHT * 0.5)
+    state.ball.velocity = vec2(-80.0, 0.0)
+    pong_step(mut state, input, FIXED_DT_F32)
+
+    assert state.score_left == 1
+    assert state.score_right == 1
+    assert state.ball.velocity.x > 0.0
+}
+
+test "pong renders sprites to software framebuffer" {
+    let state = pong_state_new()
+    let fb = framebuffer_new(PONG_FB_WIDTH, PONG_FB_HEIGHT)
+    pong_render(state, mut fb)
+
+    let white = rgba8(255, 255, 255, 255)
+    let bx = state.ball.position.x.to_i32()
+    let by = state.ball.position.y.to_i32()
+    let lx = state.left_paddle.position.x.to_i32()
+    let ly = state.left_paddle.position.y.to_i32()
+    let rx = state.right_paddle.position.x.to_i32()
+    let ry = state.right_paddle.position.y.to_i32()
+
+    assert framebuffer_get_pixel(fb, bx, by) == white
+    assert framebuffer_get_pixel(fb, lx, ly) == white
+    assert framebuffer_get_pixel(fb, rx, ry) == white
+    assert fb.stats.draw_calls >= 3
+    assert fb.stats.active_backend == .Software
+}
