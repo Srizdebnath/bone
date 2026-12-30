@@ -1,0 +1,172 @@
+// Bone WP-32 Unit Tests — PNG and JPEG Header Decoders
+
+test "png_inspect parses valid IHDR header" {
+    // Signature + IHDR (len=13) + 640x480, 8-bit, RGBA (6), non-interlaced (0) + dummy CRC
+    let bytes: Vec<u8> = [
+        137, 80, 78, 71, 13, 10, 26, 10,
+        0, 0, 0, 13,
+        73, 72, 68, 82,
+        0, 0, 2, 128,
+        0, 0, 1, 224,
+        8, 6, 0, 0, 0,
+        0, 0, 0, 0
+    ]
+    match (png_inspect(bytes)) {
+        .Ok(h) => {
+            assert h.width == 640
+            assert h.height == 480
+            assert h.bit_depth == 8
+            assert h.color_type == 6
+            assert h.interlace == 0
+        }
+        .Err(_e) => { assert false }
+    }
+}
+
+test "png_inspect rejects bad magic wrong chunk zero dimensions and truncation" {
+    // Bad signature
+    let bad_sig: Vec<u8> = [
+        137, 80, 78, 72, 13, 10, 26, 10,
+        0, 0, 0, 13,
+        73, 72, 68, 82,
+        0, 0, 0, 1, 0, 0, 0, 1,
+        8, 6, 0, 0, 0,
+        0, 0, 0, 0
+    ]
+    match (png_inspect(bad_sig)) {
+        .Ok(_h) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+
+    // Wrong first chunk ("tEXt")
+    let wrong_chunk: Vec<u8> = [
+        137, 80, 78, 71, 13, 10, 26, 10,
+        0, 0, 0, 13,
+        116, 69, 88, 116,
+        0, 0, 0, 1, 0, 0, 0, 1,
+        8, 6, 0, 0, 0,
+        0, 0, 0, 0
+    ]
+    match (png_inspect(wrong_chunk)) {
+        .Ok(_h) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+
+    // Zero width
+    let zero_dim: Vec<u8> = [
+        137, 80, 78, 71, 13, 10, 26, 10,
+        0, 0, 0, 13,
+        73, 72, 68, 82,
+        0, 0, 0, 0, 0, 0, 0, 16,
+        8, 2, 0, 0, 0,
+        0, 0, 0, 0
+    ]
+    match (png_inspect(zero_dim)) {
+        .Ok(_h) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+
+    // Wrong IHDR length (12 instead of 13)
+    let bad_len: Vec<u8> = [
+        137, 80, 78, 71, 13, 10, 26, 10,
+        0, 0, 0, 12,
+        73, 72, 68, 82,
+        0, 0, 0, 1, 0, 0, 0, 1,
+        8, 6, 0, 0, 0,
+        0, 0, 0, 0
+    ]
+    match (png_inspect(bad_len)) {
+        .Ok(_h) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+
+    // Truncated payload (missing CRC bytes)
+    let truncated: Vec<u8> = [
+        137, 80, 78, 71, 13, 10, 26, 10,
+        0, 0, 0, 13,
+        73, 72, 68, 82,
+        0, 0, 0, 1, 0, 0, 0, 1,
+        8, 6, 0, 0, 0
+    ]
+    match (png_inspect(truncated)) {
+        .Ok(_h) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+}
+
+test "jpeg_inspect parses SOF0 and SOF2 after skipping APP0" {
+    // SOI + APP0 (len=4: 2 bytes len + 2 bytes payload) + SOF0 (len=8: prec=8, H=240, W=320, comp=3)
+    let sof0: Vec<u8> = [
+        255, 216,
+        255, 224, 0, 4, 1, 2,
+        255, 192, 0, 8, 8, 0, 240, 1, 64, 3
+    ]
+    match (jpeg_inspect(sof0)) {
+        .Ok(h) => {
+            assert h.precision == 8
+            assert h.width == 320
+            assert h.height == 240
+            assert h.components == 3
+        }
+        .Err(_e) => { assert false }
+    }
+
+    // SOI + fill 0xFF + SOF2 (progressive, 1024x512, 1 component)
+    let sof2: Vec<u8> = [
+        255, 216,
+        255, 255, 194, 0, 8, 8, 2, 0, 4, 0, 1
+    ]
+    match (jpeg_inspect(sof2)) {
+        .Ok(h) => {
+            assert h.precision == 8
+            assert h.width == 1024
+            assert h.height == 512
+            assert h.components == 1
+        }
+        .Err(_e) => { assert false }
+    }
+}
+
+test "jpeg_inspect rejects bad SOI invalid marker zero dimensions and truncation" {
+    // Bad SOI
+    let bad_soi: Vec<u8> = [255, 217, 255, 192, 0, 8, 8, 0, 1, 0, 1, 3]
+    match (jpeg_inspect(bad_soi)) {
+        .Ok(_h) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+
+    // Missing 0xFF prefix
+    let bad_prefix: Vec<u8> = [255, 216, 1, 192, 0, 8, 8, 0, 1, 0, 1, 3]
+    match (jpeg_inspect(bad_prefix)) {
+        .Ok(_h) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+
+    // Segment length < 2
+    let short_seg: Vec<u8> = [255, 216, 255, 224, 0, 1]
+    match (jpeg_inspect(short_seg)) {
+        .Ok(_h) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+
+    // Zero height in SOF0
+    let zero_h: Vec<u8> = [255, 216, 255, 192, 0, 8, 8, 0, 0, 0, 16, 3]
+    match (jpeg_inspect(zero_h)) {
+        .Ok(_h) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+
+    // Truncated SOF0 segment
+    let truncated: Vec<u8> = [255, 216, 255, 192, 0, 8, 8, 0, 16]
+    match (jpeg_inspect(truncated)) {
+        .Ok(_h) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+
+    // EOI before SOF
+    let eoi_early: Vec<u8> = [255, 216, 255, 217]
+    match (jpeg_inspect(eoi_early)) {
+        .Ok(_h) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+}

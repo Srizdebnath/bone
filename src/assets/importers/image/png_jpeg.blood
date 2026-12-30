@@ -1,0 +1,202 @@
+// Bone Assets — PNG and JPEG Image Header Decoders (FR-AST-001, FR-AST-008)
+// Parses PNG IHDR and JPEG SOF0/SOF2 header metadata without decoding pixel payloads.
+
+pub const PNG_SIGNATURE_SIZE: u64 = 8
+pub const PNG_CHUNK_HEADER_SIZE: u64 = 8
+pub const PNG_IHDR_DATA_SIZE: u64 = 13
+pub const PNG_CRC_SIZE: u64 = 4
+pub const JPEG_MARKER_PREFIX: u8 = 255
+pub const JPEG_MARKER_SOI: u8 = 216
+pub const JPEG_MARKER_EOI: u8 = 217
+pub const JPEG_MARKER_SOS: u8 = 218
+pub const JPEG_MARKER_SOF0: u8 = 192
+pub const JPEG_MARKER_SOF2: u8 = 194
+pub const JPEG_MARKER_TEM: u8 = 1
+pub const JPEG_MARKER_RST0: u8 = 208
+pub const JPEG_MARKER_RST7: u8 = 215
+
+/// Parsed PNG IHDR header metadata.
+@derive(Copy, Eq)
+pub struct PngHeader {
+    pub width: u32
+    pub height: u32
+    pub bit_depth: u8
+    pub color_type: u8
+    pub interlace: u8
+}
+
+/// Parsed JPEG SOF0/SOF2 frame header metadata.
+@derive(Copy, Eq)
+pub struct JpegHeader {
+    pub precision: u8
+    pub width: u16
+    pub height: u16
+    pub components: u8
+}
+
+/// Reads an unsigned 32-bit big-endian integer from bytes at offset.
+@overflow(wrap)
+pub fn png_read_u32_be(bytes: Vec<u8>, offset: u64) -> Result<u32, BoneError> {
+    if (offset > bytes.len() || bytes.len() - offset < 4) {
+        return .Err(bone_error_at(.AssetImportFailed, "png", "truncated u32 in PNG header", offset))
+    }
+    let b0: u32 = bytes[offset].to_u32()
+    let b1: u32 = bytes[offset + 1].to_u32()
+    let b2: u32 = bytes[offset + 2].to_u32()
+    let b3: u32 = bytes[offset + 3].to_u32()
+    .Ok((b0 << 24) | (b1 << 16) | (b2 << 8) | b3)
+}
+
+/// Reads an unsigned 16-bit big-endian integer from bytes at offset.
+@overflow(wrap)
+pub fn jpeg_read_u16_be(bytes: Vec<u8>, offset: u64) -> Result<u16, BoneError> {
+    if (offset > bytes.len() || bytes.len() - offset < 2) {
+        return .Err(bone_error_at(.AssetImportFailed, "jpeg", "truncated u16 in JPEG header", offset))
+    }
+    let b0: u16 = bytes[offset].to_u16()
+    let b1: u16 = bytes[offset + 1].to_u16()
+    .Ok((b0 << 8) | b1)
+}
+
+/// Checks the 8-byte PNG file signature at the start of bytes.
+pub fn png_has_signature(bytes: Vec<u8>) -> bool {
+    if (bytes.len() < PNG_SIGNATURE_SIZE) {
+        return false
+    }
+    bytes[0] == 137 &&
+        bytes[1] == 80 &&
+        bytes[2] == 78 &&
+        bytes[3] == 71 &&
+        bytes[4] == 13 &&
+        bytes[5] == 10 &&
+        bytes[6] == 26 &&
+        bytes[7] == 10
+}
+
+/// Inspects a PNG byte buffer, validating the signature and parsing the IHDR chunk.
+pub fn png_inspect(bytes: Vec<u8>) -> Result<PngHeader, BoneError> {
+    if (bytes.len() < PNG_SIGNATURE_SIZE) {
+        return .Err(bone_error_at(.AssetImportFailed, "png", "truncated PNG signature", bytes.len()))
+    }
+    if (!png_has_signature(bytes)) {
+        return .Err(bone_error_at(.AssetImportFailed, "png", "invalid PNG signature", 0))
+    }
+    if (bytes.len() - PNG_SIGNATURE_SIZE < PNG_CHUNK_HEADER_SIZE) {
+        return .Err(bone_error_at(.AssetImportFailed, "png", "truncated PNG IHDR chunk header", PNG_SIGNATURE_SIZE))
+    }
+    let chunk_len_u32: u32 = match (png_read_u32_be(bytes, PNG_SIGNATURE_SIZE)) {
+        .Ok(v) => v
+        .Err(e) => { return .Err(e) }
+    }
+    // Chunk type must be "IHDR" (73, 72, 68, 82).
+    if (bytes[12] != 73 || bytes[13] != 72 || bytes[14] != 68 || bytes[15] != 82) {
+        return .Err(bone_error_at(.AssetImportFailed, "png", "first PNG chunk is not IHDR", 12))
+    }
+    let chunk_len: u64 = chunk_len_u32.to_u64()
+    if (chunk_len != PNG_IHDR_DATA_SIZE) {
+        return .Err(bone_error_at(.AssetImportFailed, "png", "invalid PNG IHDR chunk length", PNG_SIGNATURE_SIZE))
+    }
+    let data_offset: u64 = PNG_SIGNATURE_SIZE + PNG_CHUNK_HEADER_SIZE
+    let remaining: u64 = bytes.len() - data_offset
+    if (remaining < chunk_len + PNG_CRC_SIZE) {
+        return .Err(bone_error_at(.AssetImportFailed, "png", "truncated PNG IHDR chunk payload", data_offset))
+    }
+    let width: u32 = match (png_read_u32_be(bytes, data_offset)) {
+        .Ok(v) => v
+        .Err(e) => { return .Err(e) }
+    }
+    let height: u32 = match (png_read_u32_be(bytes, data_offset + 4)) {
+        .Ok(v) => v
+        .Err(e) => { return .Err(e) }
+    }
+    if (width == 0 || height == 0) {
+        return .Err(bone_error_at(.AssetImportFailed, "png", "PNG dimensions must be non-zero", data_offset))
+    }
+    let bit_depth: u8 = bytes[data_offset + 8]
+    let color_type: u8 = bytes[data_offset + 9]
+    let interlace: u8 = bytes[data_offset + 12]
+    .Ok(PngHeader {
+        width: width
+        height: height
+        bit_depth: bit_depth
+        color_type: color_type
+        interlace: interlace
+    })
+}
+
+/// Inspects a JPEG byte buffer, validating SOI and scanning segments until SOF0 or SOF2.
+pub fn jpeg_inspect(bytes: Vec<u8>) -> Result<JpegHeader, BoneError> {
+    let total: u64 = bytes.len()
+    if (total < 2) {
+        return .Err(bone_error_at(.AssetImportFailed, "jpeg", "truncated JPEG SOI marker", total))
+    }
+    if (bytes[0] != JPEG_MARKER_PREFIX || bytes[1] != JPEG_MARKER_SOI) {
+        return .Err(bone_error_at(.AssetImportFailed, "jpeg", "invalid JPEG SOI marker", 0))
+    }
+    let pos: u64 = 2
+    while (pos < total) {
+        if (bytes[pos] != JPEG_MARKER_PREFIX) {
+            return .Err(bone_error_at(.AssetImportFailed, "jpeg", "expected JPEG marker prefix 0xFF", pos))
+        }
+        while (pos < total && bytes[pos] == JPEG_MARKER_PREFIX) {
+            pos = pos + 1
+        }
+        if (pos >= total) {
+            return .Err(bone_error_at(.AssetImportFailed, "jpeg", "truncated JPEG marker code", pos))
+        }
+        let marker: u8 = bytes[pos]
+        pos = pos + 1
+        if (marker == 0) {
+            return .Err(bone_error_at(.AssetImportFailed, "jpeg", "unexpected stuffed zero byte in JPEG header", pos - 1))
+        }
+        if (marker == JPEG_MARKER_EOI) {
+            return .Err(bone_error_at(.AssetImportFailed, "jpeg", "reached JPEG EOI before SOF marker", pos - 1))
+        }
+        if (marker == JPEG_MARKER_SOS) {
+            return .Err(bone_error_at(.AssetImportFailed, "jpeg", "reached JPEG SOS before SOF marker", pos - 1))
+        }
+        if (marker == JPEG_MARKER_TEM || (marker >= JPEG_MARKER_RST0 && marker <= JPEG_MARKER_RST7)) {
+            continue
+        }
+        let seg_len_u16: u16 = match (jpeg_read_u16_be(bytes, pos)) {
+            .Ok(v) => v
+            .Err(e) => { return .Err(e) }
+        }
+        let seg_len: u64 = seg_len_u16.to_u64()
+        if (seg_len < 2) {
+            return .Err(bone_error_at(.AssetImportFailed, "jpeg", "JPEG segment length must be at least 2", pos))
+        }
+        if (total - pos < seg_len) {
+            return .Err(bone_error_at(.AssetImportFailed, "jpeg", "truncated JPEG segment payload", pos))
+        }
+        if (marker == JPEG_MARKER_SOF0 || marker == JPEG_MARKER_SOF2) {
+            if (seg_len < 8) {
+                return .Err(bone_error_at(.AssetImportFailed, "jpeg", "truncated JPEG SOF segment", pos))
+            }
+            let precision: u8 = bytes[pos + 2]
+            let height: u16 = match (jpeg_read_u16_be(bytes, pos + 3)) {
+                .Ok(v) => v
+                .Err(e) => { return .Err(e) }
+            }
+            let width: u16 = match (jpeg_read_u16_be(bytes, pos + 5)) {
+                .Ok(v) => v
+                .Err(e) => { return .Err(e) }
+            }
+            if (width == 0 || height == 0) {
+                return .Err(bone_error_at(.AssetImportFailed, "jpeg", "JPEG dimensions must be non-zero", pos + 3))
+            }
+            let components: u8 = bytes[pos + 7]
+            if (components == 0) {
+                return .Err(bone_error_at(.AssetImportFailed, "jpeg", "JPEG component count must be non-zero", pos + 7))
+            }
+            return .Ok(JpegHeader {
+                precision: precision
+                width: width
+                height: height
+                components: components
+            })
+        }
+        pos = pos + seg_len
+    }
+    .Err(bone_error_at(.AssetImportFailed, "jpeg", "JPEG missing SOF0/SOF2 marker", total))
+}
