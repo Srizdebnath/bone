@@ -1,0 +1,189 @@
+// Bone WP-10 Unit Tests — Platform Linux & Headless (FR-PLT-001..005, IF-006)
+
+test "platform selector respects BONE_PLATFORM priority over env displays" {
+    // Explicit override always wins.
+    assert plt_select_platform("headless", true, true) == .Headless
+    assert plt_select_platform("x11", true, false) == .X11
+    assert plt_select_platform("wayland", false, true) == .Wayland
+    assert plt_select_platform("X11", true, true) == .X11
+    assert plt_select_platform("Wayland", false, false) == .Wayland
+    assert plt_select_platform("HEADLESS", true, true) == .Headless
+
+    // Backend name strings match expected lowercase identifiers.
+    assert plt_platform_backend_name(.Wayland) == "wayland"
+    assert plt_platform_backend_name(.X11) == "x11"
+    assert plt_platform_backend_name(.Headless) == "headless"
+}
+
+test "platform selector falls back WAYLAND_DISPLAY -> DISPLAY -> Headless" {
+    assert plt_select_platform("", true, true) == .Wayland
+    assert plt_select_platform("", true, false) == .Wayland
+    assert plt_select_platform("", false, true) == .X11
+    assert plt_select_platform("", false, false) == .Headless
+
+    // Unrecognized override falls through to display detection.
+    assert plt_select_platform("unknown", true, true) == .Wayland
+    assert plt_select_platform("unknown", false, true) == .X11
+    assert plt_select_platform("unknown", false, false) == .Headless
+
+    // Checked override parser returns BoneError::InvalidArgument on unknown names.
+    match plt_parse_platform_override("bogus") {
+        .Ok(_) => assert false
+        .Err(err) => {
+            assert err.kind == .InvalidArgument
+            assert err.subsystem == "platform"
+        }
+    }
+}
+
+test "headless window lifecycle properties and resize validation" {
+    let win = plt_headless_window_default(1280, 720)
+    assert win.backend == .Headless
+    assert win.config.title == "Bone Headless"
+    assert win.config.width == 1280
+    assert win.config.height == 720
+    assert win.config.mode == .Headless
+    assert !win.config.resizable
+    assert win.focused
+    assert !plt_headless_should_close(win)
+
+    // Resize updates virtual dimensions; zero resize is ignored.
+    plt_headless_resize(mut win, 800, 600)
+    assert win.config.width == 800
+    assert win.config.height == 600
+    plt_headless_resize(mut win, 0, 600)
+    assert win.config.width == 800
+    assert win.config.height == 600
+
+    match plt_headless_resize_checked(mut win, 1920, 1080) {
+        .Ok(ok) => assert ok
+        .Err(_) => assert false
+    }
+    assert win.config.width == 1920
+    assert win.config.height == 1080
+
+    match plt_headless_resize_checked(mut win, 640, 0) {
+        .Ok(_) => assert false
+        .Err(err) => assert err.kind == .InvalidArgument
+    }
+
+    // Window metadata updates (FR-PLT-005).
+    plt_headless_set_title(mut win, "Bone Server")
+    plt_headless_set_mode(mut win, .Borderless)
+    plt_headless_set_resizable(mut win, true)
+    plt_headless_set_focused(mut win, false)
+    assert win.config.title == "Bone Server"
+    assert win.config.mode == .Borderless
+    assert win.config.resizable
+    assert !win.focused
+
+    // Request close latches should_close.
+    plt_headless_request_close(mut win)
+    assert plt_headless_should_close(win)
+}
+
+test "headless window event queue pushes and drains in FIFO order" {
+    let win = plt_headless_window_default(320, 240)
+    assert plt_headless_event_count(win) == 0
+
+    plt_headless_push_event(mut win, .KeyDown(.Space))
+    plt_headless_push_event(mut win, .MouseButtonDown(.Left))
+    plt_headless_push_event(mut win, .KeyUp(.Space))
+    assert plt_headless_event_count(win) == 3
+
+    let drained = plt_headless_drain_events(mut win)
+    assert drained.len() == 3
+    assert plt_headless_event_count(win) == 0
+
+    assert drained[0] == .KeyDown(.Space)
+    assert drained[1] == .MouseButtonDown(.Left)
+    assert drained[2] == .KeyUp(.Space)
+}
+
+test "x11 window descriptor EGL config and Vulkan surface extensions" {
+    let cfg = WindowConfig {
+        title: "Bone X11"
+        width: 1280
+        height: 720
+        resizable: true
+        mode: .Windowed
+    }
+    let desc = plt_x11_window_desc_from_config(cfg, "")
+    assert desc.display_name == PLT_X11_DEFAULT_DISPLAY
+    assert desc.title == "Bone X11"
+    assert desc.width == 1280
+    assert desc.height == 720
+    assert desc.resizable
+    assert desc.mode == .Windowed
+    assert desc.egl.red_bits == 8
+    assert desc.egl.green_bits == 8
+    assert desc.egl.blue_bits == 8
+    assert desc.egl.alpha_bits == 8
+    assert desc.egl.depth_bits == 24
+    assert desc.egl.stencil_bits == 8
+    assert desc.egl.srgb_capable
+    assert desc.egl_platform_ext == "EGL_KHR_platform_x11"
+    assert desc.vk_extensions.len() == 2
+    assert desc.vk_extensions[0] == "VK_KHR_surface"
+    assert desc.vk_extensions[1] == "VK_KHR_xlib_surface"
+
+    match plt_x11_validate_desc(desc) {
+        .Ok(ok) => assert ok
+        .Err(_) => assert false
+    }
+
+    let bad = plt_x11_window_desc_from_config(window_config_headless(0, 480), ":1")
+    assert bad.display_name == ":1"
+    match plt_x11_validate_desc(bad) {
+        .Ok(_) => assert false
+        .Err(err) => {
+            assert err.kind == .InvalidArgument
+            assert err.subsystem == "platform.x11"
+        }
+    }
+}
+
+test "wayland window descriptor EGL config and Vulkan surface extensions" {
+    let cfg = WindowConfig {
+        title: "Bone Wayland"
+        width: 1920
+        height: 1080
+        resizable: true
+        mode: .Fullscreen
+    }
+    let desc = plt_wayland_window_desc_from_config(cfg, "", "")
+    assert desc.display_name == PLT_WAYLAND_DEFAULT_DISPLAY
+    assert desc.app_id == PLT_WAYLAND_DEFAULT_APP_ID
+    assert desc.title == "Bone Wayland"
+    assert desc.width == 1920
+    assert desc.height == 1080
+    assert desc.resizable
+    assert desc.mode == .Fullscreen
+    assert desc.egl.red_bits == 8
+    assert desc.egl.green_bits == 8
+    assert desc.egl.blue_bits == 8
+    assert desc.egl.alpha_bits == 8
+    assert desc.egl.depth_bits == 24
+    assert desc.egl.stencil_bits == 8
+    assert desc.egl.srgb_capable
+    assert desc.egl_platform_ext == "EGL_KHR_platform_wayland"
+    assert desc.vk_extensions.len() == 2
+    assert desc.vk_extensions[0] == "VK_KHR_surface"
+    assert desc.vk_extensions[1] == "VK_KHR_wayland_surface"
+
+    match plt_wayland_validate_desc(desc) {
+        .Ok(ok) => assert ok
+        .Err(_) => assert false
+    }
+
+    let bad = plt_wayland_window_desc_from_config(window_config_headless(800, 0), "wayland-1", "com.example.game")
+    assert bad.display_name == "wayland-1"
+    assert bad.app_id == "com.example.game"
+    match plt_wayland_validate_desc(bad) {
+        .Ok(_) => assert false
+        .Err(err) => {
+            assert err.kind == .InvalidArgument
+            assert err.subsystem == "platform.wayland"
+        }
+    }
+}

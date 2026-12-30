@@ -1,0 +1,104 @@
+// Bone Platform — Wayland Window, EGL & Vulkan Surface Configuration (FR-PLT-001, FR-PLT-002, FR-PLT-005)
+// Pure-Blood descriptor builders and surface extension declarations for Linux Wayland.
+
+pub const PLT_WAYLAND_VK_SURFACE_EXT: str = "VK_KHR_wayland_surface"
+pub const PLT_WAYLAND_EGL_PLATFORM_EXT: str = "EGL_KHR_platform_wayland"
+pub const PLT_WAYLAND_DEFAULT_DISPLAY: str = "wayland-0"
+pub const PLT_WAYLAND_DEFAULT_APP_ID: str = "dev.bone.engine"
+pub const PLT_WAYLAND_LIB_NAME: str = "libwayland-client.so.0"
+pub const PLT_WAYLAND_EGL_LIB_NAME: str = "libwayland-egl.so.1"
+
+/// EGL framebuffer configuration parameters for a Wayland OpenGL context (FR-PLT-002).
+@derive(Copy, Eq)
+pub struct WaylandEglConfig {
+    pub red_bits: u8
+    pub green_bits: u8
+    pub blue_bits: u8
+    pub alpha_bits: u8
+    pub depth_bits: u8
+    pub stencil_bits: u8
+    pub samples: u8
+    pub swap_interval: u32
+    pub srgb_capable: bool
+}
+
+/// Pure-Blood descriptor for creating a Wayland xdg-shell window with EGL or Vulkan surface support.
+pub struct WaylandWindowDesc {
+    pub display_name: str
+    pub app_id: str
+    pub title: str
+    pub width: u32
+    pub height: u32
+    pub resizable: bool
+    pub mode: WindowMode
+    pub egl: WaylandEglConfig
+    pub egl_platform_ext: str
+    pub vk_extensions: Vec<str>
+}
+
+/// Returns the default RGBA8 + D24S8 EGL configuration for Wayland.
+pub fn plt_wayland_egl_config_default() -> WaylandEglConfig {
+    WaylandEglConfig {
+        red_bits: 8
+        green_bits: 8
+        blue_bits: 8
+        alpha_bits: 8
+        depth_bits: 24
+        stencil_bits: 8
+        samples: 0
+        swap_interval: 1
+        srgb_capable: true
+    }
+}
+
+/// Returns the required Vulkan instance extensions for creating a Wayland surface.
+pub fn plt_wayland_vk_surface_extensions() -> Vec<str> {
+    let exts: Vec<str> = Vec.new()
+    exts.push(PLT_VK_KHR_SURFACE_EXT.clone())
+    exts.push(PLT_WAYLAND_VK_SURFACE_EXT.clone())
+    exts
+}
+
+/// Builds a `WaylandWindowDesc` from a portable `WindowConfig`, `WAYLAND_DISPLAY`, and xdg `app_id`.
+/// Falls back to default display and app ID when empty strings are passed.
+pub fn plt_wayland_window_desc_from_config(config: WindowConfig, display_name: str, app_id: str) -> WaylandWindowDesc {
+    let resolved_display = if (display_name.len() > 0) {
+        display_name.clone()
+    } else {
+        PLT_WAYLAND_DEFAULT_DISPLAY
+    }
+    let resolved_app_id = if (app_id.len() > 0) {
+        app_id.clone()
+    } else {
+        PLT_WAYLAND_DEFAULT_APP_ID
+    }
+    WaylandWindowDesc {
+        display_name: resolved_display
+        app_id: resolved_app_id
+        title: config.title.clone()
+        width: config.width
+        height: config.height
+        resizable: config.resizable
+        mode: config.mode
+        egl: plt_wayland_egl_config_default()
+        egl_platform_ext: PLT_WAYLAND_EGL_PLATFORM_EXT
+        vk_extensions: plt_wayland_vk_surface_extensions()
+    }
+}
+
+/// Validates a Wayland window descriptor before passing it to native FFI setup.
+pub fn plt_wayland_validate_desc(desc: WaylandWindowDesc) -> Result<bool, BoneError> {
+    if (desc.width == 0 || desc.height == 0) {
+        return .Err(bone_error(.InvalidArgument, "platform.wayland", "Wayland window dimensions must be non-zero"))
+    }
+    if (desc.display_name.len() == 0) {
+        return .Err(bone_error(.InvalidArgument, "platform.wayland", "Wayland display name must be non-empty"))
+    }
+    if (desc.app_id.len() == 0) {
+        return .Err(bone_error(.InvalidArgument, "platform.wayland", "Wayland app_id must be non-empty"))
+    }
+    if (desc.vk_extensions.len() < 2) {
+        return .Err(bone_error(.PlatformError, "platform.wayland", "Wayland Vulkan surface extensions missing"))
+    }
+    .Ok(true)
+}
