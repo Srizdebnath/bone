@@ -1,0 +1,148 @@
+// Bone WP-32 Unit Tests — OGG Vorbis Header Decoder
+
+test "ogg_inspect_vorbis parses valid identification header" {
+    // 27-byte OggS page header + 1-byte segment table [30] + 30-byte Vorbis ID header
+    // channels=2, sample_rate=44100 (0x0000AC44 LE: 68, 172, 0, 0), nominal_bitrate=128000 (0x0001F400 LE: 0, 244, 1, 0)
+    let bytes: Vec<u8> = [
+        79, 103, 103, 83,
+        0, 2,
+        0, 0, 0, 0, 0, 0, 0, 0,
+        1, 0, 0, 0,
+        0, 0, 0, 0,
+        0, 0, 0, 0,
+        1,
+        30,
+        1, 118, 111, 114, 98, 105, 115,
+        0, 0, 0, 0,
+        2,
+        68, 172, 0, 0,
+        0, 0, 0, 0,
+        0, 244, 1, 0,
+        0, 0, 0, 0,
+        184, 1
+    ]
+    match (ogg_inspect_vorbis(bytes)) {
+        .Ok(h) => {
+            assert h.channels == 2
+            assert h.sample_rate == 44100
+            assert h.nominal_bitrate == 128000
+        }
+        .Err(_e) => { assert false }
+    }
+}
+
+test "ogg_inspect_vorbis rejects bad magic wrong version non-vorbis and truncation" {
+    // Bad OggS magic ("OggX")
+    let bad_magic: Vec<u8> = [
+        79, 103, 103, 88,
+        0, 2,
+        0, 0, 0, 0, 0, 0, 0, 0,
+        1, 0, 0, 0,
+        0, 0, 0, 0,
+        0, 0, 0, 0,
+        1, 30,
+        1, 118, 111, 114, 98, 105, 115,
+        0, 0, 0, 0,
+        2, 68, 172, 0, 0,
+        0, 0, 0, 0, 0, 244, 1, 0, 0, 0, 0, 0,
+        184, 1
+    ]
+    match (ogg_inspect_vorbis(bad_magic)) {
+        .Ok(_h) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+
+    // Wrong OGG stream version (1)
+    let bad_version: Vec<u8> = [
+        79, 103, 103, 83,
+        1, 2,
+        0, 0, 0, 0, 0, 0, 0, 0,
+        1, 0, 0, 0,
+        0, 0, 0, 0,
+        0, 0, 0, 0,
+        1, 30,
+        1, 118, 111, 114, 98, 105, 115,
+        0, 0, 0, 0,
+        2, 68, 172, 0, 0,
+        0, 0, 0, 0, 0, 244, 1, 0, 0, 0, 0, 0,
+        184, 1
+    ]
+    match (ogg_inspect_vorbis(bad_version)) {
+        .Ok(_h) => { assert false }
+        .Err(e) => { assert e.kind == .UnsupportedFormat }
+    }
+
+    // Non-Vorbis payload ("OpusHea"...)
+    let non_vorbis: Vec<u8> = [
+        79, 103, 103, 83,
+        0, 2,
+        0, 0, 0, 0, 0, 0, 0, 0,
+        1, 0, 0, 0,
+        0, 0, 0, 0,
+        0, 0, 0, 0,
+        1, 30,
+        79, 112, 117, 115, 72, 101, 97,
+        0, 0, 0, 0,
+        2, 68, 172, 0, 0,
+        0, 0, 0, 0, 0, 244, 1, 0, 0, 0, 0, 0,
+        184, 1
+    ]
+    match (ogg_inspect_vorbis(non_vorbis)) {
+        .Ok(_h) => { assert false }
+        .Err(e) => { assert e.kind == .UnsupportedFormat }
+    }
+
+    // Truncated segment table (claims 2 segments, provides only 1)
+    let trunc_seg: Vec<u8> = [
+        79, 103, 103, 83,
+        0, 2,
+        0, 0, 0, 0, 0, 0, 0, 0,
+        1, 0, 0, 0,
+        0, 0, 0, 0,
+        0, 0, 0, 0,
+        2, 30
+    ]
+    match (ogg_inspect_vorbis(trunc_seg)) {
+        .Ok(_h) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+
+    // Truncated Vorbis payload (claims 30 bytes, provides 10)
+    let trunc_body: Vec<u8> = [
+        79, 103, 103, 83,
+        0, 2,
+        0, 0, 0, 0, 0, 0, 0, 0,
+        1, 0, 0, 0,
+        0, 0, 0, 0,
+        0, 0, 0, 0,
+        1, 30,
+        1, 118, 111, 114, 98, 105, 115, 0, 0, 0
+    ]
+    match (ogg_inspect_vorbis(trunc_body)) {
+        .Ok(_h) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+
+    // Zero sample rate
+    let zero_rate: Vec<u8> = [
+        79, 103, 103, 83,
+        0, 2,
+        0, 0, 0, 0, 0, 0, 0, 0,
+        1, 0, 0, 0,
+        0, 0, 0, 0,
+        0, 0, 0, 0,
+        1, 30,
+        1, 118, 111, 114, 98, 105, 115,
+        0, 0, 0, 0,
+        2,
+        0, 0, 0, 0,
+        0, 0, 0, 0,
+        0, 244, 1, 0,
+        0, 0, 0, 0,
+        184, 1
+    ]
+    match (ogg_inspect_vorbis(zero_rate)) {
+        .Ok(_h) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+}

@@ -1,0 +1,121 @@
+// Bone Assets — OGG Vorbis Header Decoder (FR-AST-003, FR-AST-008)
+// Validates the initial Ogg page framing and parses the Vorbis identification header.
+
+pub const OGG_PAGE_HEADER_SIZE: u64 = 27
+pub const OGG_VORBIS_ID_HEADER_SIZE: u64 = 30
+
+/// Parsed Ogg Vorbis identification header metadata.
+@derive(Copy, Eq)
+pub struct OggVorbisHeader {
+    pub channels: u8
+    pub sample_rate: u32
+    pub nominal_bitrate: i32
+}
+
+/// Reads an unsigned 32-bit little-endian integer from bytes at offset.
+@overflow(wrap)
+pub fn ogg_read_u32_le(bytes: Vec<u8>, offset: u64) -> Result<u32, BoneError> {
+    if (offset > bytes.len() || bytes.len() - offset < 4) {
+        return .Err(bone_error_at(.AssetImportFailed, "ogg", "truncated u32 in OGG header", offset))
+    }
+    let b0: u32 = bytes[offset].to_u32()
+    let b1: u32 = bytes[offset + 1].to_u32()
+    let b2: u32 = bytes[offset + 2].to_u32()
+    let b3: u32 = bytes[offset + 3].to_u32()
+    .Ok(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24))
+}
+
+/// Reads a signed 32-bit little-endian integer from bytes at offset.
+pub fn ogg_read_i32_le(bytes: Vec<u8>, offset: u64) -> Result<i32, BoneError> {
+    let raw: u32 = match (ogg_read_u32_le(bytes, offset)) {
+        .Ok(v) => v
+        .Err(e) => { return .Err(e) }
+    }
+    let raw_u64: u64 = raw.to_u64()
+    if (raw_u64 >= 2147483648) {
+        return .Ok((raw_u64.to_i64() - 4294967296).to_i32())
+    }
+    .Ok(raw_u64.to_i32())
+}
+
+/// Checks whether bytes at offset start with the "OggS" page capture pattern.
+pub fn ogg_has_capture_pattern(bytes: Vec<u8>, offset: u64) -> bool {
+    if (offset > bytes.len() || bytes.len() - offset < 4) {
+        return false
+    }
+    bytes[offset] == 79 && bytes[offset + 1] == 103 && bytes[offset + 2] == 103 && bytes[offset + 3] == 83
+}
+
+/// Checks whether bytes at offset match the 7-byte Vorbis ID prefix (0x01 "vorbis").
+pub fn ogg_has_vorbis_id_prefix(bytes: Vec<u8>, offset: u64) -> bool {
+    if (offset > bytes.len() || bytes.len() - offset < 7) {
+        return false
+    }
+    bytes[offset] == 1 &&
+        bytes[offset + 1] == 118 &&
+        bytes[offset + 2] == 111 &&
+        bytes[offset + 3] == 114 &&
+        bytes[offset + 4] == 98 &&
+        bytes[offset + 5] == 105 &&
+        bytes[offset + 6] == 115
+}
+
+/// Inspects the first Ogg page and parses its Vorbis identification header.
+pub fn ogg_inspect_vorbis(bytes: Vec<u8>) -> Result<OggVorbisHeader, BoneError> {
+    let total: u64 = bytes.len()
+    if (total < OGG_PAGE_HEADER_SIZE) {
+        return .Err(bone_error_at(.AssetImportFailed, "ogg", "truncated OGG page header", total))
+    }
+    if (!ogg_has_capture_pattern(bytes, 0)) {
+        return .Err(bone_error_at(.AssetImportFailed, "ogg", "invalid OggS capture pattern", 0))
+    }
+    let stream_version: u8 = bytes[4]
+    if (stream_version != 0) {
+        return .Err(bone_error_at(.UnsupportedFormat, "ogg", "unsupported OGG stream structure version", 4))
+    }
+    let page_segments: u64 = bytes[26].to_u64()
+    if (total - OGG_PAGE_HEADER_SIZE < page_segments) {
+        return .Err(bone_error_at(.AssetImportFailed, "ogg", "truncated OGG segment table", OGG_PAGE_HEADER_SIZE))
+    }
+    let body_size: u64 = 0
+    for i in 0..page_segments {
+        body_size = body_size + bytes[OGG_PAGE_HEADER_SIZE + i].to_u64()
+    }
+    let payload_start: u64 = OGG_PAGE_HEADER_SIZE + page_segments
+    if (total - payload_start < body_size) {
+        return .Err(bone_error_at(.AssetImportFailed, "ogg", "truncated OGG page payload", payload_start))
+    }
+    if (body_size < OGG_VORBIS_ID_HEADER_SIZE) {
+        return .Err(bone_error_at(.AssetImportFailed, "ogg", "truncated Vorbis identification header", payload_start))
+    }
+    if (!ogg_has_vorbis_id_prefix(bytes, payload_start)) {
+        return .Err(bone_error_at(.UnsupportedFormat, "ogg", "OGG page does not contain a Vorbis ID header", payload_start))
+    }
+    let vorbis_version: u32 = match (ogg_read_u32_le(bytes, payload_start + 7)) {
+        .Ok(v) => v
+        .Err(e) => { return .Err(e) }
+    }
+    if (vorbis_version != 0) {
+        return .Err(bone_error_at(.UnsupportedFormat, "ogg", "unsupported Vorbis header version", payload_start + 7))
+    }
+    let channels: u8 = bytes[payload_start + 11]
+    if (channels == 0) {
+        return .Err(bone_error_at(.AssetImportFailed, "ogg", "Vorbis channel count must be non-zero", payload_start + 11))
+    }
+    let sample_rate: u32 = match (ogg_read_u32_le(bytes, payload_start + 12)) {
+        .Ok(v) => v
+        .Err(e) => { return .Err(e) }
+    }
+    if (sample_rate == 0) {
+        return .Err(bone_error_at(.AssetImportFailed, "ogg", "Vorbis sample rate must be non-zero", payload_start + 12))
+    }
+    let nominal_bitrate: i32 = match (ogg_read_i32_le(bytes, payload_start + 20)) {
+        .Ok(v) => v
+        .Err(e) => { return .Err(e) }
+    }
+    .Ok(OggVorbisHeader {
+        channels: channels
+        sample_rate: sample_rate
+        nominal_bitrate: nominal_bitrate
+    })
+}
