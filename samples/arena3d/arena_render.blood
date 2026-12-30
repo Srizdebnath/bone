@@ -1,0 +1,100 @@
+// Bone 3D Sample Game — Software 3D Cube Render & Binary PPM P6 Export
+// Implements FR-REN-004 (software backend), FR-REN-007 (Lambert diffuse + ambient),
+// FR-REN-009 (PPM P6 image export), and FR-TOL-002 (arena3d sample).
+
+pub const ARENA_REN_DEFAULT_WIDTH: u32 = 64
+pub const ARENA_REN_DEFAULT_HEIGHT: u32 = 64
+pub const ARENA_REN_FOV_Y_DEG: f32 = 60.0
+pub const ARENA_REN_NEAR: f32 = 0.5
+pub const ARENA_REN_FAR: f32 = 20.0
+pub const ARENA_REN_CUBE_Z: f32 = -2.5
+
+/// Default dark slate background clear color for the arena3d render pass.
+priv fn arena_ren_clear_color() -> Rgba8 {
+    rgba8(12, 16, 24, 255)
+}
+
+/// Builds the directional Lambert light used for shading the arena3d unit cube.
+priv fn arena_ren_make_sun_light() -> LightDesc {
+    LightDesc {
+        kind: .Directional
+        color_r: 1.0
+        color_g: 0.96
+        color_b: 0.9
+        intensity: 1.0
+        range: 0.0
+        inner_cone_cos: 1.0
+        outer_cone_cos: 1.0
+    }
+}
+
+/// Renders a lit 3D unit cube in front of a perspective camera into a software Framebuffer.
+priv fn arena_ren_render_cube_fb(width: u32, height: u32) -> Framebuffer {
+    let fb = framebuffer_new(width, height)
+    let clear = arena_ren_clear_color()
+    framebuffer_clear(mut fb, clear, 1.0)
+
+    let aspect = if (height > 0) {
+        width.to_f32() / height.to_f32()
+    } else {
+        1.0
+    }
+    let proj = sw3d_mat4_perspective(ARENA_REN_FOV_Y_DEG, aspect, ARENA_REN_NEAR, ARENA_REN_FAR)
+    let view = sw3d_mat4_translation(0.0, 0.0, ARENA_REN_CUBE_Z)
+    let mvp = sw3d_mat4_mul(proj, view)
+
+    let cube = sw3d_make_unit_cube_mesh()
+    let albedo = color4(0.82, 0.44, 0.24, 1.0)
+    let ambient = color4(0.14, 0.14, 0.16, 1.0)
+    let light = arena_ren_make_sun_light()
+    let light_dir = vec3(0.3, 0.4, 0.9)
+
+    sw3d_rasterize_mesh(mut fb, cube, mvp, albedo, ambient, light, light_dir)
+    fb
+}
+
+/// Converts a software Framebuffer RGBA8 color buffer into backend-agnostic TextureData.
+priv fn arena_ren_fb_to_texture(fb: Framebuffer) -> TextureData {
+    let tex = texture_data_empty(fb.width, fb.height)
+    tex.format = .Rgba8Unorm
+    let expected = (fb.width.to_u64()) * (fb.height.to_u64()) * 4
+    let n = if (fb.color.len() < expected) { fb.color.len() } else { expected }
+    let i: u64 = 0
+    while (i < n) {
+        tex.pixels[i] = fb.color[i]
+        i += 1
+    }
+    tex
+}
+
+/// Encodes a software Framebuffer's RGBA8 pixels into binary Netpbm PPM (P6) bytes.
+priv fn arena_ren_export_ppm_p6(fb: Framebuffer) -> Result<Vec<u8>, BoneError> {
+    let tex = arena_ren_fb_to_texture(fb)
+    ppm_encode_rgba8(tex)
+}
+
+/// Renders the lit 3D unit cube and returns the resulting binary PPM P6 image bytes.
+priv fn arena_ren_render_cube_ppm(width: u32, height: u32) -> Result<Vec<u8>, BoneError> {
+    let fb = arena_ren_render_cube_fb(width, height)
+    arena_ren_export_ppm_p6(fb)
+}
+
+/// Counts pixels in `fb` whose RGBA color differs from `clear`.
+priv fn arena_ren_count_non_clear_pixels(fb: Framebuffer, clear: Rgba8) -> u64 {
+    let count: u64 = 0
+    let h = fb.height.to_i32()
+    let w = fb.width.to_i32()
+    let py: i32 = 0
+    while (py < h) {
+        let px: i32 = 0
+        while (px < w) {
+            let p = framebuffer_get_pixel(fb, px, py)
+            if (p.r != clear.r || p.g != clear.g || p.b != clear.b || p.a != clear.a) {
+                count += 1
+            }
+            px += 1
+        }
+        py += 1
+    }
+    count
+}

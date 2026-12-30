@@ -1,0 +1,133 @@
+// Bone 3D Sample Game — Arena 3D Render & PPM P6 Export Tests
+// Verifies FR-REN-004, FR-REN-007, FR-REN-009, and FR-TOL-002.
+
+test "arena render cube produces lit non-clear pixels and updates frame stats" {
+    let cube = sw3d_make_unit_cube_mesh()
+    assert cube.vertices.len() == 24
+    assert cube.indices.len() == 36
+
+    let fb = arena_ren_render_cube_fb(48, 48)
+    let clear = arena_ren_clear_color()
+    let non_clear = arena_ren_count_non_clear_pixels(fb, clear)
+    assert non_clear > 0
+
+    let center = framebuffer_get_pixel(fb, 24, 24)
+    assert center.r > clear.r
+    assert center.g > clear.g
+    assert center.b > clear.b
+    assert center.a == 255
+    assert framebuffer_get_depth(fb, 24, 24) < 1.0
+
+    // Outer corner remains background clear color.
+    let corner = framebuffer_get_pixel(fb, 0, 0)
+    assert corner.r == clear.r
+    assert corner.g == clear.g
+    assert corner.b == clear.b
+    assert corner.a == clear.a
+
+    // sw3d_rasterize_mesh records 1 draw call and counts drawn (non-culled) triangles.
+    assert fb.stats.draw_calls == 1
+    assert fb.stats.triangles > 0
+    assert fb.stats.vertices == fb.stats.triangles * 3
+    assert fb.stats.triangles == 2
+    assert fb.stats.vertices == 6
+}
+
+test "arena render exports valid ppm p6 that decodes back cleanly" {
+    let w: u32 = 32
+    let h: u32 = 32
+    let fb = arena_ren_render_cube_fb(w, h)
+    let encoded: Vec<u8> = match (arena_ren_export_ppm_p6(fb)) {
+        .Ok(bytes) => bytes
+        .Err(_err) => {
+            assert false
+            []
+        }
+    }
+
+    // Binary PPM P6 magic header: 'P' (80), '6' (54).
+    assert encoded.len() > 10
+    assert encoded[0] == PPM_MAGIC_P
+    assert encoded[1] == PPM_MAGIC_6
+
+    let decoded = match (ppm_decode(encoded)) {
+        .Ok(tex) => tex
+        .Err(_err) => {
+            assert false
+            texture_data_empty(1, 1)
+        }
+    }
+
+    assert decoded.width == w
+    assert decoded.height == h
+    assert decoded.pixels.len() == (w.to_u64()) * (h.to_u64()) * 4
+
+    let pixel_count = (w.to_u64()) * (h.to_u64())
+    let i: u64 = 0
+    while (i < pixel_count) {
+        let base = i * 4
+        assert decoded.pixels[base] == fb.color[base]
+        assert decoded.pixels[base + 1] == fb.color[base + 1]
+        assert decoded.pixels[base + 2] == fb.color[base + 2]
+        assert decoded.pixels[base + 3] == 255
+        i += 1
+    }
+
+    // Convenience helper matches direct framebuffer export byte-for-byte.
+    let direct: Vec<u8> = match (arena_ren_render_cube_ppm(w, h)) {
+        .Ok(bytes) => bytes
+        .Err(_err) => {
+            assert false
+            []
+        }
+    }
+    assert direct.len() == encoded.len()
+    let j: u64 = 0
+    while (j < direct.len()) {
+        assert direct[j] == encoded[j]
+        j += 1
+    }
+}
+
+test "arena render is deterministic and bit-identical across runs" {
+    let fb_a = arena_ren_render_cube_fb(32, 32)
+    let fb_b = arena_ren_render_cube_fb(32, 32)
+
+    assert fb_a.stats.draw_calls == fb_b.stats.draw_calls
+    assert fb_a.stats.triangles == fb_b.stats.triangles
+    assert fb_a.stats.vertices == fb_b.stats.vertices
+    assert fb_a.color.len() == fb_b.color.len()
+    assert fb_a.depth.len() == fb_b.depth.len()
+
+    let ci: u64 = 0
+    while (ci < fb_a.color.len()) {
+        assert fb_a.color[ci] == fb_b.color[ci]
+        ci += 1
+    }
+    let di: u64 = 0
+    while (di < fb_a.depth.len()) {
+        assert fb_a.depth[di] == fb_b.depth[di]
+        di += 1
+    }
+
+    let ppm_a: Vec<u8> = match (arena_ren_export_ppm_p6(fb_a)) {
+        .Ok(bytes) => bytes
+        .Err(_err) => {
+            assert false
+            []
+        }
+    }
+    let ppm_b: Vec<u8> = match (arena_ren_export_ppm_p6(fb_b)) {
+        .Ok(bytes) => bytes
+        .Err(_err) => {
+            assert false
+            []
+        }
+    }
+    assert ppm_a.len() == ppm_b.len()
+    let bi: u64 = 0
+    while (bi < ppm_a.len()) {
+        assert ppm_a[bi] == ppm_b[bi]
+        bi += 1
+    }
+}
