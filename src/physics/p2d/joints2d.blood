@@ -1,0 +1,276 @@
+// Bone Physics 2D — Constraint Joints (Fixed, Distance, Revolute)
+// Deterministic positional + velocity constraint solvers (FR-PHY-003, FR-PHY-009).
+
+/// Fixed joint locking body B at a constant offset and angle relative to body A.
+@derive(Copy, Eq)
+pub struct FixedJoint2D {
+    pub index_a: u32
+    pub index_b: u32
+    pub offset: Vec2
+    pub reference_angle: f32
+    pub stiffness: f32
+}
+
+pub fn fixed_joint2d_new(
+    index_a: u32
+    index_b: u32
+    offset: Vec2
+    reference_angle: f32
+) -> FixedJoint2D {
+    FixedJoint2D {
+        index_a: index_a
+        index_b: index_b
+        offset: offset
+        reference_angle: reference_angle
+        stiffness: 1.0
+    }
+}
+
+/// Distance joint maintaining a target rest length between two anchor offsets.
+@derive(Copy, Eq)
+pub struct DistanceJoint2D {
+    pub index_a: u32
+    pub index_b: u32
+    pub anchor_a: Vec2
+    pub anchor_b: Vec2
+    pub rest_length: f32
+    pub stiffness: f32
+}
+
+pub fn distance_joint2d_new(
+    index_a: u32
+    index_b: u32
+    rest_length: f32
+    stiffness: f32
+) -> DistanceJoint2D {
+    DistanceJoint2D {
+        index_a: index_a
+        index_b: index_b
+        anchor_a: vec2_zero()
+        anchor_b: vec2_zero()
+        rest_length: p2d_max(0.0, rest_length)
+        stiffness: p2d_clamp(stiffness, 0.0, 1.0)
+    }
+}
+
+/// Revolute (hinge) joint pinning two anchor points together while allowing rotation.
+@derive(Copy, Eq)
+pub struct RevoluteJoint2D {
+    pub index_a: u32
+    pub index_b: u32
+    pub anchor_a: Vec2
+    pub anchor_b: Vec2
+    pub enable_limit: bool
+    pub lower_angle: f32
+    pub upper_angle: f32
+    pub stiffness: f32
+}
+
+pub fn revolute_joint2d_new(
+    index_a: u32
+    index_b: u32
+    anchor_a: Vec2
+    anchor_b: Vec2
+) -> RevoluteJoint2D {
+    RevoluteJoint2D {
+        index_a: index_a
+        index_b: index_b
+        anchor_a: anchor_a
+        anchor_b: anchor_b
+        enable_limit: false
+        lower_angle: 0.0
+        upper_angle: 0.0
+        stiffness: 1.0
+    }
+}
+
+/// Solves a FixedJoint2D constraint between bodies `a` and `b`.
+pub fn solve_fixed_joint2d(
+    mut a: RigidBody2D
+    mut b: RigidBody2D
+    joint: FixedJoint2D
+) {
+    let inv_mass_sum = a.inv_mass + b.inv_mass
+    if (inv_mass_sum <= P2D_EPSILON) {
+        return
+    }
+    let s = p2d_clamp(joint.stiffness, 0.0, 1.0)
+    let target_b = vec2_add(a.position, joint.offset)
+    let error = vec2_sub(b.position, target_b)
+    let corr = vec2_scale(error, s / inv_mass_sum)
+    a.position = vec2_add(a.position, vec2_scale(corr, a.inv_mass))
+    b.position = vec2_sub(b.position, vec2_scale(corr, b.inv_mass))
+
+    // Velocity damping along constraint so bodies move together cleanly
+    let rel_v = vec2_sub(b.velocity, a.velocity)
+    let v_corr = vec2_scale(rel_v, s / inv_mass_sum)
+    a.velocity = vec2_add(a.velocity, vec2_scale(v_corr, a.inv_mass))
+    b.velocity = vec2_sub(b.velocity, vec2_scale(v_corr, b.inv_mass))
+
+    // Angular lock
+    let inv_iner_sum = a.inv_inertia + b.inv_inertia
+    if (inv_iner_sum > P2D_EPSILON) {
+        let ang_err = (b.rotation - a.rotation) - joint.reference_angle
+        let ang_corr = (ang_err * s) / inv_iner_sum
+        if (!a.fixed_rotation) {
+            a.rotation += ang_corr * a.inv_inertia
+        }
+        if (!b.fixed_rotation) {
+            b.rotation -= ang_corr * b.inv_inertia
+        }
+        let rel_w = b.angular_velocity - a.angular_velocity
+        let w_corr = (rel_w * s) / inv_iner_sum
+        if (!a.fixed_rotation) {
+            a.angular_velocity += w_corr * a.inv_inertia
+        }
+        if (!b.fixed_rotation) {
+            b.angular_velocity -= w_corr * b.inv_inertia
+        }
+    }
+}
+
+/// Solves a DistanceJoint2D constraint between bodies `a` and `b`.
+pub fn solve_distance_joint2d(
+    mut a: RigidBody2D
+    mut b: RigidBody2D
+    joint: DistanceJoint2D
+) {
+    let inv_mass_sum = a.inv_mass + b.inv_mass
+    if (inv_mass_sum <= P2D_EPSILON) {
+        return
+    }
+    let pa = vec2_add(a.position, joint.anchor_a)
+    let pb = vec2_add(b.position, joint.anchor_b)
+    let delta = vec2_sub(pb, pa)
+    let dist = p2d_vec2_len(delta)
+    if (dist <= P2D_EPSILON) {
+        return
+    }
+    let dir = vec2_scale(delta, 1.0 / dist)
+    let error = dist - joint.rest_length
+    let s = p2d_clamp(joint.stiffness, 0.0, 1.0)
+    let pos_corr = vec2_scale(dir, (error * s) / inv_mass_sum)
+    a.position = vec2_add(a.position, vec2_scale(pos_corr, a.inv_mass))
+    b.position = vec2_sub(b.position, vec2_scale(pos_corr, b.inv_mass))
+
+    // Remove relative velocity component along the constraint axis
+    let rel_v = vec2_sub(b.velocity, a.velocity)
+    let v_along = vec2_dot(rel_v, dir)
+    let v_corr = vec2_scale(dir, (v_along * s) / inv_mass_sum)
+    a.velocity = vec2_add(a.velocity, vec2_scale(v_corr, a.inv_mass))
+    b.velocity = vec2_sub(b.velocity, vec2_scale(v_corr, b.inv_mass))
+}
+
+/// Solves a RevoluteJoint2D hinge constraint between bodies `a` and `b`.
+pub fn solve_revolute_joint2d(
+    mut a: RigidBody2D
+    mut b: RigidBody2D
+    joint: RevoluteJoint2D
+) {
+    let inv_mass_sum = a.inv_mass + b.inv_mass
+    if (inv_mass_sum <= P2D_EPSILON) {
+        return
+    }
+    let s = p2d_clamp(joint.stiffness, 0.0, 1.0)
+    let pa = vec2_add(a.position, joint.anchor_a)
+    let pb = vec2_add(b.position, joint.anchor_b)
+    let error = vec2_sub(pb, pa)
+    let corr = vec2_scale(error, s / inv_mass_sum)
+    a.position = vec2_add(a.position, vec2_scale(corr, a.inv_mass))
+    b.position = vec2_sub(b.position, vec2_scale(corr, b.inv_mass))
+
+    // Enforce optional angular hinge limits
+    if (joint.enable_limit) {
+        let inv_iner_sum = a.inv_inertia + b.inv_inertia
+        if (inv_iner_sum > P2D_EPSILON) {
+            let rel_angle = b.rotation - a.rotation
+            let limit_err: f32 = 0.0
+            if (rel_angle < joint.lower_angle) {
+                limit_err = rel_angle - joint.lower_angle
+            } else if (rel_angle > joint.upper_angle) {
+                limit_err = rel_angle - joint.upper_angle
+            }
+            if (limit_err != 0.0) {
+                let ang_corr = (limit_err * s) / inv_iner_sum
+                if (!a.fixed_rotation) {
+                    a.rotation += ang_corr * a.inv_inertia
+                }
+                if (!b.fixed_rotation) {
+                    b.rotation -= ang_corr * b.inv_inertia
+                }
+            }
+        }
+    }
+}
+
+/// Solves all distance joints against the body slice for `iterations` passes.
+pub fn solve_distance_joints2d(
+    mut bodies: Vec<RigidBody2D>
+    joints: Vec<DistanceJoint2D>
+    iterations: u32
+) {
+    let it: u32 = 0
+    while (it < iterations) {
+        let i: u64 = 0
+        while (i < joints.len()) {
+            let j = joints[i]
+            let ia = j.index_a.to_u64()
+            let ib = j.index_b.to_u64()
+            let ba = bodies[ia]
+            let bb = bodies[ib]
+            solve_distance_joint2d(mut ba, mut bb, j)
+            bodies[ia] = ba
+            bodies[ib] = bb
+            i += 1
+        }
+        it += 1
+    }
+}
+
+/// Solves all fixed joints against the body slice for `iterations` passes.
+pub fn solve_fixed_joints2d(
+    mut bodies: Vec<RigidBody2D>
+    joints: Vec<FixedJoint2D>
+    iterations: u32
+) {
+    let it: u32 = 0
+    while (it < iterations) {
+        let i: u64 = 0
+        while (i < joints.len()) {
+            let j = joints[i]
+            let ia = j.index_a.to_u64()
+            let ib = j.index_b.to_u64()
+            let ba = bodies[ia]
+            let bb = bodies[ib]
+            solve_fixed_joint2d(mut ba, mut bb, j)
+            bodies[ia] = ba
+            bodies[ib] = bb
+            i += 1
+        }
+        it += 1
+    }
+}
+
+/// Solves all revolute joints against the body slice for `iterations` passes.
+pub fn solve_revolute_joints2d(
+    mut bodies: Vec<RigidBody2D>
+    joints: Vec<RevoluteJoint2D>
+    iterations: u32
+) {
+    let it: u32 = 0
+    while (it < iterations) {
+        let i: u64 = 0
+        while (i < joints.len()) {
+            let j = joints[i]
+            let ia = j.index_a.to_u64()
+            let ib = j.index_b.to_u64()
+            let ba = bodies[ia]
+            let bb = bodies[ib]
+            solve_revolute_joint2d(mut ba, mut bb, j)
+            bodies[ia] = ba
+            bodies[ib] = bb
+            i += 1
+        }
+        it += 1
+    }
+}
