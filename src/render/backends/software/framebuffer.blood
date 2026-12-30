@@ -1,0 +1,441 @@
+// Bone Render — Software Rasterizer Framebuffer & Lambert Shading
+// Implements FR-REN-004 (software backend), FR-REN-007 (Lambert diffuse + ambient, A2),
+// and FR-REN-010 (per-frame stats accounting).
+
+/// Software rasterizer framebuffer with RGBA8 color buffer and f32 depth buffer.
+pub struct Framebuffer {
+    pub width: u32
+    pub height: u32
+    pub color: Vec<u8>
+    pub depth: Vec<f32>
+    pub stats: FrameStats
+}
+
+pub fn framebuffer_new(width: u32, height: u32) -> Framebuffer {
+    let pixel_count = (width * height).to_u64()
+    let color_len = pixel_count * 4
+    let color: Vec<u8> = []
+    let depth: Vec<f32> = []
+    let ci: u64 = 0
+    while (ci < color_len) {
+        color.push(0)
+        ci += 1
+    }
+    let di: u64 = 0
+    while (di < pixel_count) {
+        depth.push(1.0)
+        di += 1
+    }
+    Framebuffer {
+        width: width
+        height: height
+        color: color
+        depth: depth
+        stats: frame_stats_new(.Software)
+    }
+}
+
+pub fn framebuffer_in_bounds(fb: Framebuffer, x: i32, y: i32) -> bool {
+    x >= 0 && y >= 0 && x.to_u32() < fb.width && y.to_u32() < fb.height
+}
+
+pub fn framebuffer_clear_color(mut fb: Framebuffer, c: Rgba8) {
+    let pixel_count = (fb.width * fb.height).to_u64()
+    let i: u64 = 0
+    while (i < pixel_count) {
+        let base = i * 4
+        fb.color[base] = c.r
+        fb.color[base + 1] = c.g
+        fb.color[base + 2] = c.b
+        fb.color[base + 3] = c.a
+        i += 1
+    }
+}
+
+pub fn framebuffer_clear_depth(mut fb: Framebuffer, d: f32) {
+    let pixel_count = (fb.width * fb.height).to_u64()
+    let i: u64 = 0
+    while (i < pixel_count) {
+        fb.depth[i] = d
+        i += 1
+    }
+}
+
+pub fn framebuffer_clear(mut fb: Framebuffer, c: Rgba8, d: f32) {
+    framebuffer_clear_color(mut fb, c)
+    framebuffer_clear_depth(mut fb, d)
+}
+
+/// Resets per-frame stats and clears color/depth according to the camera descriptor.
+pub fn framebuffer_begin_frame(mut fb: Framebuffer, cam: Camera) {
+    fb.stats = frame_stats_new(.Software)
+    if (cam.desc.clear_color_enabled) {
+        framebuffer_clear_color(mut fb, camera_clear_rgba8(cam))
+    }
+    if (cam.desc.clear_depth_enabled) {
+        framebuffer_clear_depth(mut fb, cam.desc.clear_depth)
+    }
+}
+
+/// Begins a frame while recording backend fallback metadata in FrameStats (FR-REN-005, FR-REN-010).
+pub fn framebuffer_begin_frame_with_selection(
+    mut fb: Framebuffer,
+    cam: Camera,
+    selection: BackendSelection,
+) {
+    framebuffer_begin_frame(mut fb, cam)
+    fb.stats.active_backend = selection.active
+    fb.stats.backend_name = backend_kind_name(selection.active)
+    fb.stats.fallback_occurred = selection.fallback_occurred
+    fb.stats.fallback_reason = selection.fallback_reason.clone()
+}
+
+/// Bounds-safe pixel read. Returns transparent black (0,0,0,0) when out of bounds.
+pub fn framebuffer_get_pixel(fb: Framebuffer, x: i32, y: i32) -> Rgba8 {
+    if (!framebuffer_in_bounds(fb, x, y)) {
+        return rgba8(0, 0, 0, 0)
+    }
+    let idx = (y.to_u32() * fb.width + x.to_u32()).to_u64()
+    let base = idx * 4
+    Rgba8 {
+        r: fb.color[base]
+        g: fb.color[base + 1]
+        b: fb.color[base + 2]
+        a: fb.color[base + 3]
+    }
+}
+
+/// Bounds-safe depth read. Returns 1.0 when out of bounds.
+pub fn framebuffer_get_depth(fb: Framebuffer, x: i32, y: i32) -> f32 {
+    if (!framebuffer_in_bounds(fb, x, y)) {
+        return 1.0
+    }
+    let idx = (y.to_u32() * fb.width + x.to_u32()).to_u64()
+    fb.depth[idx]
+}
+
+/// Bounds-safe direct RGBA8 pixel write (no depth test or blending).
+pub fn framebuffer_set_pixel(mut fb: Framebuffer, x: i32, y: i32, color: Rgba8) {
+    if (!framebuffer_in_bounds(fb, x, y)) {
+        return
+    }
+    let idx = (y.to_u32() * fb.width + x.to_u32()).to_u64()
+    let base = idx * 4
+    fb.color[base] = color.r
+    fb.color[base + 1] = color.g
+    fb.color[base + 2] = color.b
+    fb.color[base + 3] = color.a
+}
+
+/// Straight-alpha source-over blending for RGBA8 pixels.
+pub fn alpha_blend_rgba8(dst: Rgba8, src: Rgba8) -> Rgba8 {
+    if (src.a == 255) {
+        return src
+    }
+    if (src.a == 0) {
+        return dst
+    }
+    let sa = src.a.to_f32() / 255.0
+    let inv_sa = 1.0 - sa
+    let da = dst.a.to_f32() / 255.0
+
+    let r = src.r.to_f32() * sa + dst.r.to_f32() * inv_sa
+    let g = src.g.to_f32() * sa + dst.g.to_f32() * inv_sa
+    let b = src.b.to_f32() * sa + dst.b.to_f32() * inv_sa
+    let a = (sa + da * inv_sa) * 255.0
+
+    Rgba8 {
+        r: render_clamp_f32(r + 0.5, 0.0, 255.0).to_u8()
+        g: render_clamp_f32(g + 0.5, 0.0, 255.0).to_u8()
+        b: render_clamp_f32(b + 0.5, 0.0, 255.0).to_u8()
+        a: render_clamp_f32(a + 0.5, 0.0, 255.0).to_u8()
+    }
+}
+
+/// Bounds-safe pixel write with Less depth test and alpha blending.
+/// Returns true if the pixel passed the depth test and was written.
+pub fn framebuffer_set_pixel_depth(
+    mut fb: Framebuffer,
+    x: i32,
+    y: i32,
+    z: f32,
+    color: Rgba8,
+) -> bool {
+    if (!framebuffer_in_bounds(fb, x, y) || color.a == 0) {
+        return false
+    }
+    let idx = (y.to_u32() * fb.width + x.to_u32()).to_u64()
+    if (z >= fb.depth[idx]) {
+        return false
+    }
+    let base = idx * 4
+    let dst = Rgba8 {
+        r: fb.color[base]
+        g: fb.color[base + 1]
+        b: fb.color[base + 2]
+        a: fb.color[base + 3]
+    }
+    let blended = alpha_blend_rgba8(dst, color)
+    fb.color[base] = blended.r
+    fb.color[base + 1] = blended.g
+    fb.color[base + 2] = blended.b
+    fb.color[base + 3] = blended.a
+    fb.depth[idx] = z
+    true
+}
+
+/// Fills an axis-aligned rectangle clipped to the framebuffer bounds.
+/// Records 1 draw call, 2 triangles, and 6 vertices in FrameStats (FR-REN-010).
+pub fn framebuffer_fill_rect(
+    mut fb: Framebuffer,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    z: f32,
+    color: Rgba8,
+) {
+    if (w <= 0 || h <= 0) {
+        return
+    }
+    let max_w = fb.width.to_i32()
+    let max_h = fb.height.to_i32()
+    let x0 = if (x < 0) { 0 } else { x }
+    let y0 = if (y < 0) { 0 } else { y }
+    let x1 = if (x + w > max_w) { max_w } else { x + w }
+    let y1 = if (y + h > max_h) { max_h } else { y + h }
+    if (x0 >= x1 || y0 >= y1) {
+        return
+    }
+    let py = y0
+    while (py < y1) {
+        let px = x0
+        while (px < x1) {
+            let _ = framebuffer_set_pixel_depth(mut fb, px, py, z, color)
+            px += 1
+        }
+        py += 1
+    }
+    fb.stats.draw_calls += 1
+    fb.stats.triangles += 2
+    fb.stats.vertices += 6
+}
+
+/// Signed half-space edge function for point (px, py) against directed edge a -> b.
+pub fn sw_edge_function(ax: f32, ay: f32, bx: f32, by: f32, px: f32, py: f32) -> f32 {
+    (bx - ax) * (py - ay) - (by - ay) * (px - ax)
+}
+
+/// Top-left fill rule predicate for positive-area screen-space edges (Y down).
+pub fn sw_is_top_left_edge(ax: f32, ay: f32, bx: f32, by: f32) -> bool {
+    let dx = bx - ax
+    let dy = by - ay
+    (dy == 0.0 && dx > 0.0) || (dy < 0.0)
+}
+
+fn sw_floor_to_i32(v: f32) -> i32 {
+    let i = v.to_i32()
+    if (i.to_f32() > v) {
+        i - 1
+    } else {
+        i
+    }
+}
+
+fn sw_ceil_to_i32(v: f32) -> i32 {
+    let i = v.to_i32()
+    if (i.to_f32() < v) {
+        i + 1
+    } else {
+        i
+    }
+}
+
+fn sw_min3_f32(a: f32, b: f32, c: f32) -> f32 {
+    let m = if (a < b) { a } else { b }
+    if (m < c) { m } else { c }
+}
+
+fn sw_max3_f32(a: f32, b: f32, c: f32) -> f32 {
+    let m = if (a > b) { a } else { b }
+    if (m > c) { m } else { c }
+}
+
+/// Rasterizes a 2D triangle using half-space edge functions with top-left fill rule.
+/// Interpolates depth linearly across the triangle and tests against the depth buffer (Less).
+/// Records 1 draw call, 1 triangle, and 3 vertices in FrameStats (FR-REN-010).
+pub fn framebuffer_draw_triangle_2d(
+    mut fb: Framebuffer,
+    p0: Vec2,
+    p1: Vec2,
+    p2: Vec2,
+    z0: f32,
+    z1: f32,
+    z2: f32,
+    color: Rgba8,
+) {
+    let v0 = p0
+    let v1 = p1
+    let v2 = p2
+    let d0 = z0
+    let d1 = z1
+    let d2 = z2
+
+    let area = sw_edge_function(v0.x, v0.y, v1.x, v1.y, v2.x, v2.y)
+    if (area == 0.0) {
+        return
+    }
+    if (area < 0.0) {
+        let tmp_v = v1
+        v1 = v2
+        v2 = tmp_v
+        let tmp_d = d1
+        d1 = d2
+        d2 = tmp_d
+        area = -area
+    }
+
+    let inv_area = 1.0 / area
+    let max_x = fb.width.to_i32() - 1
+    let max_y = fb.height.to_i32() - 1
+    if (max_x < 0 || max_y < 0) {
+        return
+    }
+
+    let raw_min_x = sw_floor_to_i32(sw_min3_f32(v0.x, v1.x, v2.x))
+    let raw_min_y = sw_floor_to_i32(sw_min3_f32(v0.y, v1.y, v2.y))
+    let raw_max_x = sw_ceil_to_i32(sw_max3_f32(v0.x, v1.x, v2.x))
+    let raw_max_y = sw_ceil_to_i32(sw_max3_f32(v0.y, v1.y, v2.y))
+
+    let min_x = if (raw_min_x < 0) { 0 } else { raw_min_x }
+    let min_y = if (raw_min_y < 0) { 0 } else { raw_min_y }
+    let end_x = if (raw_max_x > max_x) { max_x } else { raw_max_x }
+    let end_y = if (raw_max_y > max_y) { max_y } else { raw_max_y }
+
+    let tl0 = sw_is_top_left_edge(v1.x, v1.y, v2.x, v2.y)
+    let tl1 = sw_is_top_left_edge(v2.x, v2.y, v0.x, v0.y)
+    let tl2 = sw_is_top_left_edge(v0.x, v0.y, v1.x, v1.y)
+
+    let py = min_y
+    while (py <= end_y) {
+        let sample_y = py.to_f32() + 0.5
+        let px = min_x
+        while (px <= end_x) {
+            let sample_x = px.to_f32() + 0.5
+            let e0 = sw_edge_function(v1.x, v1.y, v2.x, v2.y, sample_x, sample_y)
+            let e1 = sw_edge_function(v2.x, v2.y, v0.x, v0.y, sample_x, sample_y)
+            let e2 = sw_edge_function(v0.x, v0.y, v1.x, v1.y, sample_x, sample_y)
+
+            let inside0 = (e0 > 0.0) || (e0 == 0.0 && tl0)
+            let inside1 = (e1 > 0.0) || (e1 == 0.0 && tl1)
+            let inside2 = (e2 > 0.0) || (e2 == 0.0 && tl2)
+
+            if (inside0 && inside1 && inside2) {
+                let w0 = e0 * inv_area
+                let w1 = e1 * inv_area
+                let w2 = e2 * inv_area
+                let z = w0 * d0 + w1 * d1 + w2 * d2
+                let _ = framebuffer_set_pixel_depth(mut fb, px, py, z, color)
+            }
+            px += 1
+        }
+        py += 1
+    }
+
+    fb.stats.draw_calls += 1
+    fb.stats.triangles += 1
+    fb.stats.vertices += 3
+}
+
+/// Safe sqrt via Newton-Raphson for pure Blood f32 determinism without extra deps.
+fn sw_sqrt_f32(x: f32) -> f32 {
+    if (x <= 0.0) {
+        return 0.0
+    }
+    let g = if (x > 1.0) { x * 0.5 } else { 1.0 }
+    let i: u32 = 0
+    while (i < 8) {
+        g = 0.5 * (g + x / g)
+        i += 1
+    }
+    g
+}
+
+fn sw_vec3_normalize_safe(v: Vec3) -> Vec3 {
+    let len_sq = vec3_len_sq(v)
+    if (len_sq <= 0.000001) {
+        return vec3_zero()
+    }
+    let inv_len = 1.0 / sw_sqrt_f32(len_sq)
+    vec3_scale(v, inv_len)
+}
+
+/// Lambert diffuse + ambient shading helper (FR-REN-007, A2).
+/// `light_dir` points from the surface point toward the light source.
+pub fn lambert_shade(
+    base_color: Color4,
+    normal: Vec3,
+    light_dir: Vec3,
+    light_color: Color4,
+    intensity: f32,
+    ambient: f32,
+) -> Color4 {
+    let n = sw_vec3_normalize_safe(normal)
+    let l = sw_vec3_normalize_safe(light_dir)
+    let raw_ndotl = vec3_dot(n, l)
+    let ndotl = if (raw_ndotl < 0.0) { 0.0 } else { raw_ndotl }
+    let diffuse = ndotl * intensity
+    let r = render_clamp_f32(base_color.r * (ambient + light_color.r * diffuse), 0.0, 1.0)
+    let g = render_clamp_f32(base_color.g * (ambient + light_color.g * diffuse), 0.0, 1.0)
+    let b = render_clamp_f32(base_color.b * (ambient + light_color.b * diffuse), 0.0, 1.0)
+    color4(r, g, b, render_clamp_f32(base_color.a, 0.0, 1.0))
+}
+
+/// Lambert shading driven by WP-0 LightDesc for directional, point, and spot lights (FR-REN-007, A2).
+pub fn lambert_shade_desc(
+    base_color: Color4,
+    normal: Vec3,
+    light_dir: Vec3,
+    light: LightDesc,
+    distance: f32,
+    ambient: f32,
+) -> Color4 {
+    let atten = match (light.kind) {
+        .Directional => 1.0
+        .Point => {
+            if (light.range > 0.0 && distance > light.range) {
+                0.0
+            } else {
+                1.0 / (1.0 + distance * distance)
+            }
+        }
+        .Spot => {
+            if (light.range > 0.0 && distance > light.range) {
+                0.0
+            } else {
+                1.0 / (1.0 + distance * distance)
+            }
+        }
+    }
+    let lc = color4(light.color_r, light.color_g, light.color_b, 1.0)
+    lambert_shade(base_color, normal, light_dir, lc, light.intensity * atten, ambient)
+}
+
+/// Sorts and rasterizes all queued 2D sprites into the software framebuffer.
+pub fn framebuffer_render_sprites(mut fb: Framebuffer, mut sr: SpriteRenderer) {
+    if (!sr.sorted) {
+        sprite_renderer_sort(mut sr)
+    }
+    let i: u64 = 0
+    let n = sr.sprites.len()
+    while (i < n) {
+        let s = sr.sprites[i]
+        let x = s.pos.x.to_i32()
+        let y = s.pos.y.to_i32()
+        let w = s.size.x.to_i32()
+        let h = s.size.y.to_i32()
+        let col = color4_to_rgba8(s.color)
+        framebuffer_fill_rect(mut fb, x, y, w, h, s.sort_key.depth, col)
+        i += 1
+    }
+}

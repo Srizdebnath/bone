@@ -1,0 +1,202 @@
+// Bone WP-4 Unit Tests — Render Core & Software Rasterizer
+
+test "framebuffer clear sets color and depth buffers" {
+    let fb = framebuffer_new(8, 6)
+    let clear_col = rgba8(10, 20, 30, 255)
+    framebuffer_clear(mut fb, clear_col, 0.75)
+
+    assert framebuffer_get_pixel(fb, 0, 0) == clear_col
+    assert framebuffer_get_pixel(fb, 7, 5) == clear_col
+    assert framebuffer_get_depth(fb, 0, 0) == 0.75
+    assert framebuffer_get_depth(fb, 4, 3) == 0.75
+}
+
+test "framebuffer bounds safety for reads and writes" {
+    let fb = framebuffer_new(4, 4)
+    let bg = rgba8(5, 5, 5, 255)
+    framebuffer_clear(mut fb, bg, 1.0)
+
+    let red = rgba8(255, 0, 0, 255)
+    framebuffer_set_pixel(mut fb, -1, 0, red)
+    framebuffer_set_pixel(mut fb, 0, -1, red)
+    framebuffer_set_pixel(mut fb, 4, 0, red)
+    framebuffer_set_pixel(mut fb, 0, 4, red)
+    let rejected = framebuffer_set_pixel_depth(mut fb, 100, 100, 0.1, red)
+    assert !rejected
+
+    assert framebuffer_get_pixel(fb, -1, 0) == rgba8(0, 0, 0, 0)
+    assert framebuffer_get_pixel(fb, 4, 4) == rgba8(0, 0, 0, 0)
+    assert framebuffer_get_depth(fb, -2, 0) == 1.0
+    assert framebuffer_get_pixel(fb, 0, 0) == bg
+    assert framebuffer_get_pixel(fb, 3, 3) == bg
+}
+
+test "framebuffer depth test uses less ordering" {
+    let fb = framebuffer_new(4, 4)
+    framebuffer_clear(mut fb, rgba8(0, 0, 0, 255), 1.0)
+
+    let far = rgba8(0, 0, 255, 255)
+    let near = rgba8(255, 0, 0, 255)
+    let mid = rgba8(0, 255, 0, 255)
+
+    assert framebuffer_set_pixel_depth(mut fb, 2, 2, 0.8, far)
+    assert framebuffer_get_pixel(fb, 2, 2) == far
+    assert framebuffer_get_depth(fb, 2, 2) == 0.8
+
+    assert framebuffer_set_pixel_depth(mut fb, 2, 2, 0.3, near)
+    assert framebuffer_get_pixel(fb, 2, 2) == near
+    assert framebuffer_get_depth(fb, 2, 2) == 0.3
+
+    assert !framebuffer_set_pixel_depth(mut fb, 2, 2, 0.5, mid)
+    assert framebuffer_get_pixel(fb, 2, 2) == near
+    assert framebuffer_get_depth(fb, 2, 2) == 0.3
+}
+
+test "alpha blend handles opaque transparent and translucent" {
+    let dst = rgba8(0, 0, 200, 255)
+    assert alpha_blend_rgba8(dst, rgba8(255, 0, 0, 255)) == rgba8(255, 0, 0, 255)
+    assert alpha_blend_rgba8(dst, rgba8(255, 0, 0, 0)) == dst
+
+    let half = alpha_blend_rgba8(rgba8(0, 0, 200, 255), rgba8(200, 0, 0, 128))
+    assert half.r > 95 && half.r < 105
+    assert half.b > 95 && half.b < 105
+    assert half.a == 255
+}
+
+test "triangle rasterization fills inside and respects top-left edge rule" {
+    let fb = framebuffer_new(10, 10)
+    let cam = camera_ortho(5.0, 10, 10)
+    framebuffer_begin_frame(mut fb, cam)
+    framebuffer_clear(mut fb, rgba8(0, 0, 0, 255), 1.0)
+
+    let green = rgba8(0, 255, 0, 255)
+    framebuffer_draw_triangle_2d(
+        mut fb,
+        vec2(0.0, 0.0),
+        vec2(8.0, 0.0),
+        vec2(0.0, 8.0),
+        0.5,
+        0.5,
+        0.5,
+        green,
+    )
+
+    assert framebuffer_get_pixel(fb, 1, 1) == green
+    assert framebuffer_get_pixel(fb, 2, 2) == green
+    assert framebuffer_get_pixel(fb, 7, 7) == rgba8(0, 0, 0, 255)
+    assert framebuffer_get_pixel(fb, 8, 8) == rgba8(0, 0, 0, 255)
+
+    // Opposite winding produces identical coverage
+    let blue = rgba8(0, 0, 255, 255)
+    framebuffer_draw_triangle_2d(
+        mut fb,
+        vec2(0.0, 0.0),
+        vec2(0.0, 8.0),
+        vec2(8.0, 0.0),
+        0.25,
+        0.25,
+        0.25,
+        blue,
+    )
+    assert framebuffer_get_pixel(fb, 1, 1) == blue
+    assert framebuffer_get_pixel(fb, 7, 7) == rgba8(0, 0, 0, 255)
+
+    assert fb.stats.draw_calls == 2
+    assert fb.stats.triangles == 2
+    assert fb.stats.vertices == 6
+}
+
+test "sprite animation advance loops and clamps non-looping clips" {
+    let clip = sprite_clip_new("walk", 4.0, true)
+    sprite_clip_add_frame(mut clip, rect(0.0, 0.0, 0.25, 1.0))
+    sprite_clip_add_frame(mut clip, rect(0.25, 0.0, 0.25, 1.0))
+    sprite_clip_add_frame(mut clip, rect(0.5, 0.0, 0.25, 1.0))
+    sprite_clip_add_frame(mut clip, rect(0.75, 0.0, 0.25, 1.0))
+
+    let anim = sprite_animator_new(clip)
+    assert sprite_animator_advance(mut anim, 0.0) == 0
+    assert sprite_animator_advance(mut anim, 0.25) == 1
+    assert sprite_animator_advance(mut anim, 0.5) == 3
+    assert sprite_animator_advance(mut anim, 0.25) == 0
+    assert sprite_animator_current_uv(anim).x == 0.0
+
+    let oneshot = sprite_clip_new("die", 2.0, false)
+    sprite_clip_add_frame(mut oneshot, rect(0.0, 0.0, 0.5, 1.0))
+    sprite_clip_add_frame(mut oneshot, rect(0.5, 0.0, 0.5, 1.0))
+    let one_anim = sprite_animator_new(oneshot)
+    assert sprite_animator_advance(mut one_anim, 0.6) == 1
+    assert !one_anim.finished
+    assert sprite_animator_advance(mut one_anim, 1.0) == 1
+    assert one_anim.finished
+    assert !one_anim.playing
+}
+
+test "sprite sort key comparison is deterministic" {
+    let a = sprite_sort_key_new(0, 0.5, 1, 10)
+    let b = sprite_sort_key_new(0, 0.5, 1, 20)
+    let c = sprite_sort_key_new(0, 0.8, 0, 1)
+    let d = sprite_sort_key_new(1, 0.1, 0, 1)
+
+    assert sprite_sort_key_less(a, b)
+    assert sprite_sort_key_less(b, c)
+    assert sprite_sort_key_less(c, d)
+    assert sprite_sort_key_cmp(a, a) == 0
+}
+
+test "lambert shading math directional and point attenuation" {
+    let white = color4_white()
+    let normal = vec3(0.0, 1.0, 0.0)
+
+    let lit = lambert_shade(white, normal, vec3(0.0, 1.0, 0.0), white, 0.8, 0.2)
+    assert lit.r > 0.99 && lit.g > 0.99 && lit.b > 0.99
+
+    let perp = lambert_shade(white, normal, vec3(1.0, 0.0, 0.0), white, 0.8, 0.2)
+    assert perp.r > 0.19 && perp.r < 0.21
+
+    let back = lambert_shade(white, normal, vec3(0.0, -1.0, 0.0), white, 0.8, 0.2)
+    assert back.r > 0.19 && back.r < 0.21
+
+    let pt = LightDesc {
+        kind: .Point
+        color_r: 1.0
+        color_g: 1.0
+        color_b: 1.0
+        intensity: 1.0
+        range: 10.0
+        inner_cone_cos: 1.0
+        outer_cone_cos: 0.5
+    }
+    let far_lit = lambert_shade_desc(white, normal, vec3(0.0, 1.0, 0.0), pt, 20.0, 0.1)
+    assert far_lit.r > 0.09 && far_lit.r < 0.11
+}
+
+test "camera helpers and forced fallback reporting" {
+    let cam = camera_ortho(5.0, 1280, 720)
+    let aspect = camera_aspect_ratio(cam)
+    assert aspect > 1.77 && aspect < 1.78
+
+    let clear_u8 = camera_clear_rgba8(cam)
+    assert clear_u8.a == 255
+    assert clear_u8.r == 26
+
+    let cfg = RendererConfig {
+        preferred: .Vulkan
+        allow_fallback: true
+        vsync: true
+        headless: false
+        width: 320
+        height: 240
+        force_init_failure: true
+    }
+    let sel = select_backend(cfg)
+    assert sel.requested == .Vulkan
+    assert sel.active == .Software
+    assert sel.fallback_occurred
+    assert sel.fallback_reason != ""
+
+    let fb = framebuffer_new(4, 4)
+    framebuffer_begin_frame_with_selection(mut fb, cam, sel)
+    assert fb.stats.active_backend == .Software
+    assert fb.stats.fallback_occurred
+    assert fb.stats.backend_name == "software"
+}

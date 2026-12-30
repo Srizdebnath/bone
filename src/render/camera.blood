@@ -1,0 +1,193 @@
+// Bone Render — Camera Helpers, Color Conversion & Backend Fallback Selector
+// Implements FR-REN-005 (fallback selection) and FR-REN-008 (Camera component).
+
+/// Packed 8-bit RGBA color value for software framebuffer storage.
+@derive(Copy, Eq)
+pub struct Rgba8 {
+    pub r: u8
+    pub g: u8
+    pub b: u8
+    pub a: u8
+}
+
+pub fn rgba8(r: u8, g: u8, b: u8, a: u8) -> Rgba8 {
+    Rgba8 { r: r, g: g, b: b, a: a }
+}
+
+pub fn render_clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if (v < lo) {
+        lo
+    } else if (v > hi) {
+        hi
+    } else {
+        v
+    }
+}
+
+/// Converts a normalized float color channel [0.0, 1.0] to u8 [0, 255].
+pub fn color_channel_to_u8(c: f32) -> u8 {
+    let clamped = render_clamp_f32(c, 0.0, 1.0)
+    (clamped * 255.0 + 0.5).to_u8()
+}
+
+/// Converts a Color4 (linear/normalized float RGBA) to packed Rgba8.
+pub fn color4_to_rgba8(c: Color4) -> Rgba8 {
+    Rgba8 {
+        r: color_channel_to_u8(c.r)
+        g: color_channel_to_u8(c.g)
+        b: color_channel_to_u8(c.b)
+        a: color_channel_to_u8(c.a)
+    }
+}
+
+/// Camera state pairing a CameraDesc with viewport dimensions and pose (FR-REN-008).
+@derive(Copy, Eq)
+pub struct Camera {
+    pub desc: CameraDesc
+    pub viewport_width: u32
+    pub viewport_height: u32
+    pub position: Vec3
+    pub target: Vec3
+}
+
+pub fn camera_new(desc: CameraDesc, width: u32, height: u32) -> Camera {
+    Camera {
+        desc: desc
+        viewport_width: width
+        viewport_height: height
+        position: vec3_zero()
+        target: vec3(0.0, 0.0, -1.0)
+    }
+}
+
+pub fn camera_ortho(ortho_size: f32, width: u32, height: u32) -> Camera {
+    camera_new(camera_ortho_default(ortho_size), width, height)
+}
+
+pub fn camera_perspective(fov_y_deg: f32, width: u32, height: u32) -> Camera {
+    camera_new(camera_perspective_default(fov_y_deg), width, height)
+}
+
+pub fn camera_set_viewport(mut cam: Camera, width: u32, height: u32) {
+    cam.viewport_width = width
+    cam.viewport_height = height
+}
+
+/// Returns viewport aspect ratio (width / height), guarding against zero height.
+pub fn camera_aspect_ratio(cam: Camera) -> f32 {
+    if (cam.viewport_height == 0) {
+        return 1.0
+    }
+    cam.viewport_width.to_f32() / cam.viewport_height.to_f32()
+}
+
+/// Returns orthographic half-extents (half_width, half_height).
+pub fn camera_ortho_half_extents(cam: Camera) -> Vec2 {
+    let half_h = cam.desc.ortho_size
+    let half_w = half_h * camera_aspect_ratio(cam)
+    vec2(half_w, half_h)
+}
+
+pub fn camera_clear_color(cam: Camera) -> Color4 {
+    color4(cam.desc.clear_r, cam.desc.clear_g, cam.desc.clear_b, cam.desc.clear_a)
+}
+
+pub fn camera_clear_rgba8(cam: Camera) -> Rgba8 {
+    color4_to_rgba8(camera_clear_color(cam))
+}
+
+/// Result of backend initialization selection and fallback resolution (FR-REN-005).
+pub struct BackendSelection {
+    pub requested: BackendKind
+    pub active: BackendKind
+    pub fallback_occurred: bool
+    pub fallback_reason: str
+}
+
+/// Resolves the active rendering backend from config and backend availability.
+/// Honors `config.force_init_failure` to force automatic fallback to Software (FR-REN-005).
+pub fn select_backend_with_availability(
+    config: RendererConfig,
+    vulkan_available: bool,
+    gl_available: bool,
+) -> BackendSelection {
+    let req = config.preferred
+    if (req == .Software || req == .NullSimOnly) {
+        return BackendSelection {
+            requested: req
+            active: req
+            fallback_occurred: false
+            fallback_reason: ""
+        }
+    }
+
+    if (config.force_init_failure) {
+        if (config.allow_fallback) {
+            let next = fallback_backend_after(req)
+            while (next != .Software && next != .NullSimOnly) {
+                next = fallback_backend_after(next)
+            }
+            return BackendSelection {
+                requested: req
+                active: next
+                fallback_occurred: true
+                fallback_reason: "forced init failure fallback to software"
+            }
+        }
+        return BackendSelection {
+            requested: req
+            active: req
+            fallback_occurred: false
+            fallback_reason: "forced init failure with fallback disabled"
+        }
+    }
+
+    if (req == .Vulkan && vulkan_available) {
+        return BackendSelection {
+            requested: req
+            active: .Vulkan
+            fallback_occurred: false
+            fallback_reason: ""
+        }
+    }
+
+    if (req == .OpenGL && gl_available) {
+        return BackendSelection {
+            requested: req
+            active: .OpenGL
+            fallback_occurred: false
+            fallback_reason: ""
+        }
+    }
+
+    if (!config.allow_fallback) {
+        return BackendSelection {
+            requested: req
+            active: req
+            fallback_occurred: false
+            fallback_reason: "preferred backend unavailable and fallback disabled"
+        }
+    }
+
+    let step = fallback_backend_after(req)
+    if (step == .OpenGL && gl_available) {
+        return BackendSelection {
+            requested: req
+            active: .OpenGL
+            fallback_occurred: true
+            fallback_reason: "vulkan unavailable fallback to opengl-3.3"
+        }
+    }
+
+    BackendSelection {
+        requested: req
+        active: .Software
+        fallback_occurred: true
+        fallback_reason: "hardware backend unavailable fallback to software"
+    }
+}
+
+/// Convenience selector assuming default availability and honoring `force_init_failure`.
+pub fn select_backend(config: RendererConfig) -> BackendSelection {
+    select_backend_with_availability(config, true, true)
+}

@@ -1,0 +1,243 @@
+// Bone Render — 2D Sprite Renderer, Clips, Frame Animation & Sort Keys
+// Implements FR-REN-006 (2D rendering & sprite-frame animation, A14).
+
+/// Sprite-frame animation clip storing UV sub-rectangles (A14).
+pub struct SpriteClip {
+    pub name: str
+    pub frames: Vec<Rect>
+    pub fps: f32
+    pub looping: bool
+}
+
+pub fn sprite_clip_new(name: str, fps: f32, looping: bool) -> SpriteClip {
+    SpriteClip {
+        name: name.clone()
+        frames: []
+        fps: fps
+        looping: looping
+    }
+}
+
+pub fn sprite_clip_add_frame(mut clip: SpriteClip, uv: Rect) {
+    clip.frames.push(uv)
+}
+
+pub fn sprite_clip_frame_count(clip: SpriteClip) -> u32 {
+    clip.frames.len().to_u32()
+}
+
+pub fn sprite_clip_duration(clip: SpriteClip) -> f32 {
+    if (clip.fps <= 0.0 || clip.frames.len() == 0) {
+        return 0.0
+    }
+    clip.frames.len().to_f32() / clip.fps
+}
+
+/// Advances sprite-frame animation playback over time (FR-REN-006, A14).
+pub struct SpriteAnimator {
+    pub clip: SpriteClip
+    pub elapsed: f32
+    pub current_frame: u32
+    pub speed: f32
+    pub playing: bool
+    pub finished: bool
+}
+
+pub fn sprite_animator_new(clip: SpriteClip) -> SpriteAnimator {
+    let copied_frames: Vec<Rect> = []
+    let i: u32 = 0
+    let count = clip.frames.len().to_u32()
+    while (i < count) {
+        copied_frames.push(clip.frames[i.to_u64()])
+        i += 1
+    }
+    SpriteAnimator {
+        clip: SpriteClip {
+            name: clip.name.clone()
+            frames: copied_frames
+            fps: clip.fps
+            looping: clip.looping
+        }
+        elapsed: 0.0
+        current_frame: 0
+        speed: 1.0
+        playing: true
+        finished: false
+    }
+}
+
+pub fn sprite_animator_reset(mut anim: SpriteAnimator) {
+    anim.elapsed = 0.0
+    anim.current_frame = 0
+    anim.playing = true
+    anim.finished = false
+}
+
+/// Advances the animator by `dt` seconds and returns the active frame index.
+pub fn sprite_animator_advance(mut anim: SpriteAnimator, dt: f32) -> u32 {
+    let count = anim.clip.frames.len().to_u32()
+    if (!anim.playing || dt <= 0.0 || anim.speed <= 0.0 || count == 0 || anim.clip.fps <= 0.0) {
+        return anim.current_frame
+    }
+
+    let frame_duration = 1.0 / anim.clip.fps
+    let duration = count.to_f32() * frame_duration
+    anim.elapsed += dt * anim.speed
+
+    if (anim.clip.looping) {
+        while (anim.elapsed >= duration) {
+            anim.elapsed -= duration
+        }
+        let idx = (anim.elapsed / frame_duration).to_u32()
+        if (idx >= count) {
+            anim.current_frame = count - 1
+        } else {
+            anim.current_frame = idx
+        }
+    } else {
+        if (anim.elapsed >= duration) {
+            anim.elapsed = duration
+            anim.current_frame = count - 1
+            anim.playing = false
+            anim.finished = true
+        } else {
+            let idx = (anim.elapsed / frame_duration).to_u32()
+            if (idx >= count) {
+                anim.current_frame = count - 1
+            } else {
+                anim.current_frame = idx
+            }
+        }
+    }
+    anim.current_frame
+}
+
+/// Returns the UV rectangle for the current animation frame.
+pub fn sprite_animator_current_uv(anim: SpriteAnimator) -> Rect {
+    let count = anim.clip.frames.len().to_u32()
+    if (count == 0) {
+        return rect_unit()
+    }
+    let idx = if (anim.current_frame >= count) {
+        count - 1
+    } else {
+        anim.current_frame
+    }
+    anim.clip.frames[idx.to_u64()]
+}
+
+/// Deterministic sort key for 2D sprite ordering (FR-REN-006).
+/// Ordered by layer -> depth -> draw_order -> entity_id.
+@derive(Copy, Eq)
+pub struct SpriteSortKey {
+    pub layer: i32
+    pub depth: f32
+    pub draw_order: u32
+    pub entity_id: u32
+}
+
+pub fn sprite_sort_key_new(layer: i32, depth: f32, draw_order: u32, entity_id: u32) -> SpriteSortKey {
+    SpriteSortKey {
+        layer: layer
+        depth: depth
+        draw_order: draw_order
+        entity_id: entity_id
+    }
+}
+
+/// Deterministic total comparison returning -1 if a < b, 0 if equal, 1 if a > b.
+pub fn sprite_sort_key_cmp(a: SpriteSortKey, b: SpriteSortKey) -> i32 {
+    if (a.layer < b.layer) {
+        return -1
+    }
+    if (a.layer > b.layer) {
+        return 1
+    }
+    if (a.depth < b.depth) {
+        return -1
+    }
+    if (a.depth > b.depth) {
+        return 1
+    }
+    if (a.draw_order < b.draw_order) {
+        return -1
+    }
+    if (a.draw_order > b.draw_order) {
+        return 1
+    }
+    if (a.entity_id < b.entity_id) {
+        return -1
+    }
+    if (a.entity_id > b.entity_id) {
+        return 1
+    }
+    0
+}
+
+pub fn sprite_sort_key_less(a: SpriteSortKey, b: SpriteSortKey) -> bool {
+    sprite_sort_key_cmp(a, b) < 0
+}
+
+/// Single queued 2D sprite quad for rendering.
+@derive(Copy, Eq)
+pub struct SpriteInstance {
+    pub pos: Vec2
+    pub size: Vec2
+    pub uv: Rect
+    pub color: Color4
+    pub sort_key: SpriteSortKey
+}
+
+pub fn sprite_instance_new(pos: Vec2, size: Vec2, uv: Rect, color: Color4, sort_key: SpriteSortKey) -> SpriteInstance {
+    SpriteInstance {
+        pos: pos
+        size: size
+        uv: uv
+        color: color
+        sort_key: sort_key
+    }
+}
+
+/// Batches and deterministically sorts 2D sprites prior to rasterization.
+pub struct SpriteRenderer {
+    pub sprites: Vec<SpriteInstance>
+    pub sorted: bool
+}
+
+pub fn sprite_renderer_new() -> SpriteRenderer {
+    SpriteRenderer {
+        sprites: []
+        sorted: true
+    }
+}
+
+pub fn sprite_renderer_clear(mut sr: SpriteRenderer) {
+    sr.sprites = []
+    sr.sorted = true
+}
+
+pub fn sprite_renderer_push(mut sr: SpriteRenderer, sprite: SpriteInstance) {
+    sr.sprites.push(sprite)
+    sr.sorted = false
+}
+
+pub fn sprite_renderer_count(sr: SpriteRenderer) -> u32 {
+    sr.sprites.len().to_u32()
+}
+
+/// Stable deterministic insertion sort by SpriteSortKey.
+pub fn sprite_renderer_sort(mut sr: SpriteRenderer) {
+    let n = sr.sprites.len()
+    let i: u64 = 1
+    while (i < n) {
+        let key_item = sr.sprites[i]
+        let j = i
+        while (j > 0 && sprite_sort_key_less(key_item.sort_key, sr.sprites[j - 1].sort_key)) {
+            sr.sprites[j] = sr.sprites[j - 1]
+            j -= 1
+        }
+        sr.sprites[j] = key_item
+        i += 1
+    }
+    sr.sorted = true
+}
