@@ -33,3 +33,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added 7 new unit tests across `core`, `input`, `audio`, `physics/p2d`, and `physics/p3d` covering previously untested public APIs (**97/97** tests passing).
 - Hardened `.github/workflows/ci.yml` with strict `blood lint` and real `pong2d.main` / `arena3d.main` build + run smoke checks.
 - Added honest implementation audit matrix in `docs/architecture/IMPLEMENTATION-STATUS.md`.
+
+### Wave 4 — Real 3D Software Rasterizer, JSON Decoder, EGL/VkSurface & PPM Codec (`WP-17..WP-20`)
+- **WP-17** (`feat/w4-egl-vksurface`): Added EGL 1.4/1.5 context config (`GL 3.3 Core`, RGBA8/D24S8, vsync) and `VkSurfacePlan` extension negotiation (`X11`, `Wayland`, `Headless`).
+- **WP-18** (`feat/w4-json-decode`): Added recursive-descent JSON `SceneData` decoder with full unescaping (`\"`, `\\`, `\/`, `\b`, `\f`, `\n`, `\r`, `\t`, `\uXXXX`) and verified full `SceneData -> JSON -> BNSC -> JSON -> SceneData` round-trip equality.
+- **WP-19** (`feat/w4-mesh3d-sw`): Added pure-Blood 3D software mesh rasterizer (`SwMat4`, perspective/ortho, unit cube 24v/36i, backface culling, barycentric depth buffer, Lambert diffuse + ambient shading, `FrameStats`).
+- **WP-20** (`feat/w4-docs-ppm`): Added binary Netpbm PPM P6 RGBA8 encoder/decoder and `docs/api/REFERENCE.md` API index (`DOC-001`).
+- Verification: `blood check` ok, **120/120** tests passed, `blood lint` 0 errors / 0 warnings, `pong2d.main` and `arena3d.main` exit `0`.
