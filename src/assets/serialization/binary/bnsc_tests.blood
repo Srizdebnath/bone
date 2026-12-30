@@ -1,0 +1,124 @@
+// Bone WP-7 Unit Tests — BNSC Binary Scene Cache Header & CRC32
+
+test "bnsc crc32 is deterministic and matches IEEE vector" {
+    // ASCII "123456789" -> IEEE CRC32 = 0xCBF43926 (3421780262)
+    let sample: Vec<u8> = [49, 50, 51, 52, 53, 54, 55, 56, 57]
+    let c1 = bnsc_crc32(sample)
+    let c2 = bnsc_crc32(sample)
+    assert c1 == c2
+    assert c1 == 3421780262
+
+    let empty: Vec<u8> = []
+    assert bnsc_crc32(empty) == 0
+}
+
+test "bnsc header encode and decode round-trip" {
+    let h = bnsc_header_new(3, 128, 3421780262)
+    let bytes = bnsc_encode_header(h)
+    assert bytes.len() == BNSC_HEADER_SIZE
+    assert bytes[0] == 66
+    assert bytes[1] == 78
+    assert bytes[2] == 83
+    assert bytes[3] == 67
+
+    match (bnsc_decode_header(bytes)) {
+        .Ok(decoded) => {
+            assert decoded == h
+            assert decoded.schema_version == SCENE_SCHEMA_VERSION
+            assert decoded.endian_tag == BNSC_ENDIAN_TAG
+            assert decoded.section_count == 3
+            assert decoded.payload_len == 128
+            assert decoded.crc32 == 3421780262
+        }
+        .Err(_e) => {
+            assert false
+        }
+    }
+}
+
+test "bnsc envelope round-trip verifies payload and crc32" {
+    let payload: Vec<u8> = [10, 20, 30, 40, 50]
+    let env = bnsc_encode_envelope(2, payload)
+    assert env.len() == BNSC_HEADER_SIZE + 5
+
+    match (bnsc_decode_envelope(env)) {
+        .Ok(decoded) => {
+            assert decoded.header.section_count == 2
+            assert decoded.header.payload_len == 5
+            assert decoded.payload.len() == 5
+            assert decoded.payload[0] == 10
+            assert decoded.payload[4] == 50
+        }
+        .Err(_e) => {
+            assert false
+        }
+    }
+}
+
+test "bnsc rejects bad magic version endian checksum and truncation" {
+    let h = bnsc_header_new(1, 4, bnsc_crc32([1, 2, 3, 4]))
+    let valid_hdr = bnsc_encode_header(h)
+
+    // Truncated header
+    let short: Vec<u8> = [66, 78, 83, 67]
+    match (bnsc_decode_header(short)) {
+        .Ok(_h) => { assert false }
+        .Err(e) => { assert e.kind == .InvalidBinaryCache }
+    }
+
+    // Bad magic
+    let bad_magic = valid_hdr.clone()
+    bad_magic[0] = 88
+    match (bnsc_decode_header(bad_magic)) {
+        .Ok(_h) => { assert false }
+        .Err(e) => {
+            assert e.kind == .InvalidBinaryCache
+            assert e.offset == 0
+        }
+    }
+
+    // Bad schema version
+    let bad_ver = valid_hdr.clone()
+    bad_ver[4] = 99
+    bad_ver[5] = 0
+    match (bnsc_decode_header(bad_ver)) {
+        .Ok(_h) => { assert false }
+        .Err(e) => {
+            assert e.kind == .InvalidBinaryCache
+            assert e.offset == 4
+        }
+    }
+
+    // Bad endian tag
+    let bad_endian = valid_hdr.clone()
+    bad_endian[8] = 255
+    match (bnsc_decode_header(bad_endian)) {
+        .Ok(_h) => { assert false }
+        .Err(e) => {
+            assert e.kind == .InvalidBinaryCache
+            assert e.offset == 8
+        }
+    }
+
+    // Corrupted payload checksum
+    let env = bnsc_encode_envelope(1, [1, 2, 3, 4])
+    let bad_crc = env.clone()
+    bad_crc[BNSC_HEADER_SIZE] = 99
+    match (bnsc_decode_envelope(bad_crc)) {
+        .Ok(_d) => { assert false }
+        .Err(e) => {
+            assert e.kind == .InvalidBinaryCache
+            assert e.offset == 20
+        }
+    }
+
+    // Truncated payload
+    let trunc_env: Vec<u8> = []
+    for i in 0..(BNSC_HEADER_SIZE + 2) {
+        trunc_env.push(env[i])
+    }
+    match (bnsc_decode_envelope(trunc_env)) {
+        .Ok(_d) => { assert false }
+        .Err(e) => { assert e.kind == .InvalidBinaryCache }
+    }
+}

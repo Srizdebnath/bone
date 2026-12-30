@@ -1,0 +1,62 @@
+// Bone WP-7 Unit Tests — AssetDatabase & 2-Stage Invalidation
+
+test "asset database missing entry triggers reimport" {
+    let db = asset_db_new()
+    assert asset_db_len(db) == 0
+    assert asset_db_needs_reimport(db, "textures/player.png", 1000, 42, 1)
+}
+
+test "asset database two-stage invalidation" {
+    let db = asset_db_new()
+    let id = asset_db_upsert(mut db, "textures/player.png", 1000, 123456, 1)
+    assert id == asset_id_from_path("textures/player.png")
+    assert asset_db_len(db) == 1
+
+    // Stage 1: unchanged mtime and importer version skips reimport.
+    assert !asset_db_needs_reimport(db, "textures/player.png", 1000, 999999, 1)
+
+    // Stage 2: changed mtime + same content hash skips reimport.
+    assert !asset_db_needs_reimport(db, "textures/player.png", 2000, 123456, 1)
+
+    // Refreshing mtime succeeds without reimport and persists new mtime.
+    assert asset_db_refresh_mtime(mut db, "textures/player.png", 2000, 123456, 1)
+    match (asset_db_find(db, id)) {
+        .Some(entry) => { assert entry.mtime_ns == 2000 }
+        .None => { assert false }
+    }
+
+    // Stage 2: changed mtime + changed content hash triggers reimport.
+    assert asset_db_needs_reimport(db, "textures/player.png", 3000, 654321, 1)
+
+    // Changed importer version always triggers reimport, even with same mtime and hash.
+    assert asset_db_needs_reimport(db, "textures/player.png", 2000, 123456, 2)
+}
+
+test "asset database upsert updates in place and remove works" {
+    let db = asset_db_new()
+    let id1 = asset_db_upsert(mut db, "audio/jump.wav", 100, 111, 1)
+    let id2 = asset_db_upsert(mut db, "models/crate.obj", 200, 222, 1)
+    assert asset_db_len(db) == 2
+
+    let id1_again = asset_db_upsert(mut db, "audio/jump.wav", 300, 333, 2)
+    assert id1_again == id1
+    assert asset_db_len(db) == 2
+
+    match (asset_db_find_by_path(db, "audio/jump.wav")) {
+        .Some(e) => {
+            assert e.mtime_ns == 300
+            assert e.content_hash == 333
+            assert e.importer_version == 2
+        }
+        .None => { assert false }
+    }
+
+    assert asset_db_remove(mut db, id1)
+    assert !asset_db_remove(mut db, id1)
+    assert asset_db_len(db) == 1
+    assert asset_db_find(db, id1) == .None
+    match (asset_db_find(db, id2)) {
+        .Some(e) => { assert e.path == "models/crate.obj" }
+        .None => { assert false }
+    }
+}
