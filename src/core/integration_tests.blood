@@ -315,8 +315,8 @@ test "e2e engine input audio mixer recording output pipeline" {
     let eng = engine_new_headless()
     let clip_id = asset_id_from_path("audio/sfx_jump.wav")
     let clip = e2e_make_test_clip(64, AUDIO_DEFAULT_SAMPLE_RATE)
-    let src_2d = audio_source_2d(clip_id, 0.75, false, false)
-    let src_3d = audio_source_3d(clip_id, vec3(8.0, 0.0, 0.0), 1.5, 1.0, 20.0, false, false)
+    let src_2d = audio_source_2d(clip_id, 0.75, AudioPlaybackFlags { looping: false, play_on_awake: false })
+    let src_3d = audio_source_3d(clip_id, vec3(8.0, 0.0, 0.0), 1.5, 1.0, 20.0, AudioPlaybackFlags { looping: false, play_on_awake: false })
 
     // Inject synthetic jump key press and advance engine one frame.
     input_inject_event(mut eng.input, .KeyDown(.Space))

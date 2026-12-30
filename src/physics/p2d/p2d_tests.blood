@@ -172,7 +172,7 @@ test "p2d bit-identical determinism across repeated runs" {
     let fl = rigid_body2d_static_box(3, vec2(0.0, 0.0), 8.0, 0.5)
     fl.restitution = 0.6
 
-    w1.bodies = [b1, b2, fl]
+    w1.bodies = [b1.clone(), b2.clone(), fl.clone()]
     w2.bodies = [b1, b2, fl]
 
     let step: u32 = 0
@@ -219,13 +219,13 @@ test "p2d apply force, apply impulse, and vec2 cross product" {
 test "p2d batch joint solvers distance fixed and revolute" {
     let anchor = rigid_body2d_static_circle(1, vec2(0.0, 0.0), 0.2)
     let b_dist = rigid_body2d_dynamic_circle(2, vec2(5.0, 0.0), 0.2, 1.0)
-    let dist_bodies: Vec<RigidBody2D> = [anchor, b_dist]
+    let dist_bodies: Vec<RigidBody2D> = [anchor.clone(), b_dist]
     let djs: Vec<DistanceJoint2D> = [distance_joint2d_new(0, 1, 2.0, 1.0)]
     solve_distance_joints2d(mut dist_bodies, djs, 4)
     assert p2d_abs(dist_bodies[1].position.x - 2.0) < 0.001
 
     let b_fix = rigid_body2d_dynamic_box(3, vec2(3.0, 4.0), 0.5, 0.5, 1.0)
-    let fix_bodies: Vec<RigidBody2D> = [anchor, b_fix]
+    let fix_bodies: Vec<RigidBody2D> = [anchor.clone(), b_fix]
     let fjs: Vec<FixedJoint2D> = [fixed_joint2d_new(0, 1, vec2(1.5, -0.5), 0.0)]
     solve_fixed_joints2d(mut fix_bodies, fjs, 4)
     assert p2d_abs(fix_bodies[1].position.x - 1.5) < 0.001

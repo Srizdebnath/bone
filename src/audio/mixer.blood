@@ -75,14 +75,21 @@ pub struct AudioSource {
     pub playhead_frame: u64
 }
 
-pub fn audio_source_2d(clip_id: AssetId, volume: f32, looping: bool, play_on_awake: bool) -> AudioSource {
+/// Playback behavior flags for constructing an AudioSource.
+@derive(Copy, Eq)
+pub struct AudioPlaybackFlags {
+    pub looping: bool
+    pub play_on_awake: bool
+}
+
+pub fn audio_source_2d(clip_id: AssetId, volume: f32, flags: AudioPlaybackFlags) -> AudioSource {
     AudioSource {
         clip_id: clip_id
         position: vec3_zero()
         spatial_mode: .TwoD
         state: .Stopped
-        play_on_awake: play_on_awake
-        looping: looping
+        play_on_awake: flags.play_on_awake
+        looping: flags.looping
         volume: audio_clamp_non_negative(volume)
         min_distance: AUDIO_DEFAULT_MIN_DISTANCE
         max_distance: AUDIO_DEFAULT_MAX_DISTANCE
@@ -96,8 +103,7 @@ pub fn audio_source_3d(
     volume: f32,
     min_distance: f32,
     max_distance: f32,
-    looping: bool,
-    play_on_awake: bool
+    flags: AudioPlaybackFlags
 ) -> AudioSource {
     let safe_min = if (min_distance < 0.0) { 0.0 } else { min_distance }
     let safe_max = if (max_distance < safe_min) { safe_min } else { max_distance }
@@ -106,8 +112,8 @@ pub fn audio_source_3d(
         position: position
         spatial_mode: .ThreeD
         state: .Stopped
-        play_on_awake: play_on_awake
-        looping: looping
+        play_on_awake: flags.play_on_awake
+        looping: flags.looping
         volume: audio_clamp_non_negative(volume)
         min_distance: safe_min
         max_distance: safe_max

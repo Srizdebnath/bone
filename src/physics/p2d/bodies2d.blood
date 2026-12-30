@@ -84,7 +84,7 @@ pub enum Shape2D {
 }
 
 /// 2D rigid body state stored in deterministic simulation order.
-@derive(Copy, Eq)
+@derive(Eq)
 pub struct RigidBody2D {
     pub id: u32
     pub body_type: BodyType2D
