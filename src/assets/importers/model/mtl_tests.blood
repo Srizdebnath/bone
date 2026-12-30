@@ -1,0 +1,130 @@
+// Bone WP-27 Unit Tests — Wavefront MTL Material Parser
+
+fn mtl_test_approx_eq(a: f32, b: f32) -> bool {
+    let diff: f32 = a - b
+    let abs_diff: f32 = if (diff < 0.0) { 0.0 - diff } else { diff }
+    abs_diff < 0.0005
+}
+
+test "mtl parse single material with Ka Kd d and map_Kd" {
+    let src: str = "# single material\nnewmtl brick\nKa 0.1 0.2 0.3\nKd 0.8 0.4 0.2\nd 0.75\nmap_Kd textures/brick.png\n"
+    match (mtl_parse(src)) {
+        .Ok(mats) => {
+            assert mats.len() == 1
+            let m: MtlMaterial = mats[0]
+            assert mtl_str_eq(m.name, "brick")
+            assert mtl_test_approx_eq(m.ambient.r, 0.1)
+            assert mtl_test_approx_eq(m.ambient.g, 0.2)
+            assert mtl_test_approx_eq(m.ambient.b, 0.3)
+            assert mtl_test_approx_eq(m.diffuse.r, 0.8)
+            assert mtl_test_approx_eq(m.diffuse.g, 0.4)
+            assert mtl_test_approx_eq(m.diffuse.b, 0.2)
+            assert mtl_test_approx_eq(m.opacity, 0.75)
+            assert mtl_test_approx_eq(m.diffuse.a, 0.75)
+            assert mtl_str_eq(m.diffuse_map, "textures/brick.png")
+        }
+        .Err(_e) => { assert false }
+    }
+}
+
+test "mtl parse multiple materials with comments blank lines and CRLF" {
+    let src: str = "# header comment\r\n\r\n   # indented comment\r\nnewmtl glass # transparent\r\nTr 0.7\r\nKd 0.5 0.6 0.9\r\n\r\nnewmtl stone\r\nKa 0.25 0.25 0.25\r\nKd 0.4 0.4 0.4\r\nmap_Kd tex/stone albedo.png\r\n"
+    match (mtl_parse(src)) {
+        .Ok(mats) => {
+            assert mats.len() == 2
+            let glass: MtlMaterial = mats[0]
+            assert mtl_str_eq(glass.name, "glass")
+            assert mtl_test_approx_eq(glass.opacity, 0.3)
+            assert mtl_test_approx_eq(glass.diffuse.a, 0.3)
+            assert mtl_test_approx_eq(glass.diffuse.r, 0.5)
+            assert mtl_test_approx_eq(glass.diffuse.b, 0.9)
+            assert glass.diffuse_map.len() == 0
+
+            let stone: MtlMaterial = mats[1]
+            assert mtl_str_eq(stone.name, "stone")
+            assert mtl_test_approx_eq(stone.ambient.r, 0.25)
+            assert mtl_test_approx_eq(stone.diffuse.g, 0.4)
+            assert mtl_test_approx_eq(stone.opacity, 1.0)
+            assert mtl_str_eq(stone.diffuse_map, "tex/stone albedo.png")
+        }
+        .Err(_e) => { assert false }
+    }
+}
+
+test "mtl find by name returns match or none" {
+    let src: str = "newmtl gold\nKd 1.0 0.84 0.0\nnewmtl silver\nKd 0.75 0.75 0.75\n"
+    match (mtl_parse(src)) {
+        .Ok(mats) => {
+            match (mtl_find_by_name(mats, "silver")) {
+                .Some(m) => {
+                    assert mtl_str_eq(m.name, "silver")
+                    assert mtl_test_approx_eq(m.diffuse.r, 0.75)
+                }
+                .None => { assert false }
+            }
+            match (mtl_find_by_name(mats, "copper")) {
+                .Some(_m) => { assert false }
+                .None => { assert true }
+            }
+        }
+        .Err(_e) => { assert false }
+    }
+}
+
+test "mtl parse rejects invalid floats" {
+    let bad_kd: str = "newmtl broken\nKd 1.0 nope 0.0\n"
+    match (mtl_parse(bad_kd)) {
+        .Ok(_mats) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+
+    let bad_ka: str = "newmtl broken\nKa bad 0.0 0.0\n"
+    match (mtl_parse(bad_ka)) {
+        .Ok(_mats) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+
+    let bad_d: str = "newmtl broken\nd abc\n"
+    match (mtl_parse(bad_d)) {
+        .Ok(_mats) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+
+    let bad_tr: str = "newmtl broken\nTr 0.5x\n"
+    match (mtl_parse(bad_tr)) {
+        .Ok(_mats) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+}
+
+test "mtl parse rejects orphan directives before newmtl" {
+    let orphan_kd: str = "Kd 1.0 0.0 0.0\n"
+    match (mtl_parse(orphan_kd)) {
+        .Ok(_mats) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+
+    let orphan_ka: str = "Ka 0.2 0.2 0.2\n"
+    match (mtl_parse(orphan_ka)) {
+        .Ok(_mats) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+
+    let orphan_d: str = "d 0.5\n"
+    match (mtl_parse(orphan_d)) {
+        .Ok(_mats) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+
+    let orphan_tr: str = "Tr 0.2\n"
+    match (mtl_parse(orphan_tr)) {
+        .Ok(_mats) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+
+    let orphan_map: str = "map_Kd textures/orphan.png\n"
+    match (mtl_parse(orphan_map)) {
+        .Ok(_mats) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+}
