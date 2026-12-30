@@ -1,0 +1,158 @@
+// Bone Assets — RIFF/WAVE PCM 16-bit LE Audio Importer (FR-AST-003, FR-AST-007, FR-AST-008)
+// Decodes uncompressed 16-bit signed little-endian PCM WAV files into
+// normalized interleaved f32 AudioClipData in [-1.0, 1.0).
+
+pub const WAV_RIFF_HEADER_SIZE: u64 = 12
+pub const WAV_CHUNK_HEADER_SIZE: u64 = 8
+pub const WAV_FORMAT_PCM: u16 = 1
+
+/// Reads an unsigned 16-bit little-endian integer at offset.
+@overflow(wrap)
+pub fn wav_read_u16_le(data: Vec<u8>, offset: u64) -> Result<u16, BoneError> {
+    if (offset + 2 > data.len()) {
+        return .Err(bone_error_at(.AssetImportFailed, "wav", "truncated u16 in WAV", offset))
+    }
+    let b0: u16 = data[offset].to_u16()
+    let b1: u16 = data[offset + 1].to_u16()
+    .Ok(b0 | (b1 << 8))
+}
+
+/// Reads an unsigned 32-bit little-endian integer at offset.
+@overflow(wrap)
+pub fn wav_read_u32_le(data: Vec<u8>, offset: u64) -> Result<u32, BoneError> {
+    if (offset + 4 > data.len()) {
+        return .Err(bone_error_at(.AssetImportFailed, "wav", "truncated u32 in WAV", offset))
+    }
+    let b0: u32 = data[offset].to_u32()
+    let b1: u32 = data[offset + 1].to_u32()
+    let b2: u32 = data[offset + 2].to_u32()
+    let b3: u32 = data[offset + 3].to_u32()
+    .Ok(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24))
+}
+
+/// Checks whether 4 bytes at offset match ASCII fourcc (c0, c1, c2, c3).
+pub fn wav_match_fourcc(data: Vec<u8>, offset: u64, c0: u8, c1: u8, c2: u8, c3: u8) -> bool {
+    if (offset + 4 > data.len()) {
+        return false
+    }
+    data[offset] == c0 && data[offset + 1] == c1 && data[offset + 2] == c2 && data[offset + 3] == c3
+}
+
+/// Converts a raw unsigned 16-bit LE PCM word into a normalized f32 sample in [-1.0, 1.0).
+pub fn wav_pcm16_to_f32(raw: u16) -> f32 {
+    let signed: i32 = if (raw >= 32768) {
+        raw.to_i32() - 65536
+    } else {
+        raw.to_i32()
+    }
+    signed.to_f32() / 32768.0
+}
+
+/// Decodes a RIFF/WAVE PCM 16-bit LE byte buffer into AudioClipData.
+/// Rejects invalid headers, non-PCM formats, unsupported bit depths, and truncated chunks cleanly.
+pub fn wav_decode(data: Vec<u8>) -> Result<AudioClipData, BoneError> {
+    if (data.len() < WAV_RIFF_HEADER_SIZE) {
+        return .Err(bone_error_at(.AssetImportFailed, "wav", "truncated WAV RIFF header", data.len()))
+    }
+    // "RIFF" = 82, 73, 70, 70
+    if (!wav_match_fourcc(data, 0, 82, 73, 70, 70)) {
+        return .Err(bone_error_at(.AssetImportFailed, "wav", "invalid RIFF magic", 0))
+    }
+    // "WAVE" = 87, 65, 86, 69
+    if (!wav_match_fourcc(data, 8, 87, 65, 86, 69)) {
+        return .Err(bone_error_at(.AssetImportFailed, "wav", "invalid WAVE magic", 8))
+    }
+    let has_fmt: bool = false
+    let channels: u16 = 0
+    let sample_rate: u32 = 0
+    let has_data: bool = false
+    let data_offset: u64 = 0
+    let data_size: u64 = 0
+    let pos: u64 = WAV_RIFF_HEADER_SIZE
+    let total: u64 = data.len()
+    while (pos < total) {
+        if (pos + WAV_CHUNK_HEADER_SIZE > total) {
+            return .Err(bone_error_at(.AssetImportFailed, "wav", "truncated WAV chunk header", pos))
+        }
+        let chunk_size_u32: u32 = match (wav_read_u32_le(data, pos + 4)) {
+            .Ok(v) => v
+            .Err(e) => { return .Err(e) }
+        }
+        let chunk_size: u64 = chunk_size_u32.to_u64()
+        let payload_start: u64 = pos + WAV_CHUNK_HEADER_SIZE
+        if (payload_start > total || total - payload_start < chunk_size) {
+            return .Err(bone_error_at(.AssetImportFailed, "wav", "truncated WAV chunk payload", pos))
+        }
+        // "fmt " = 102, 109, 116, 32
+        if (wav_match_fourcc(data, pos, 102, 109, 116, 32)) {
+            if (chunk_size < 16) {
+                return .Err(bone_error_at(.AssetImportFailed, "wav", "WAV fmt chunk too small", pos))
+            }
+            let audio_format: u16 = match (wav_read_u16_le(data, payload_start)) {
+                .Ok(v) => v
+                .Err(e) => { return .Err(e) }
+            }
+            if (audio_format != WAV_FORMAT_PCM) {
+                return .Err(bone_error_at(.UnsupportedFormat, "wav", "only uncompressed PCM WAV (format 1) is supported", payload_start))
+            }
+            channels = match (wav_read_u16_le(data, payload_start + 2)) {
+                .Ok(v) => v
+                .Err(e) => { return .Err(e) }
+            }
+            if (channels == 0) {
+                return .Err(bone_error_at(.AssetImportFailed, "wav", "WAV channel count must be non-zero", payload_start + 2))
+            }
+            sample_rate = match (wav_read_u32_le(data, payload_start + 4)) {
+                .Ok(v) => v
+                .Err(e) => { return .Err(e) }
+            }
+            if (sample_rate == 0) {
+                return .Err(bone_error_at(.AssetImportFailed, "wav", "WAV sample rate must be non-zero", payload_start + 4))
+            }
+            let bits_per_sample: u16 = match (wav_read_u16_le(data, payload_start + 14)) {
+                .Ok(v) => v
+                .Err(e) => { return .Err(e) }
+            }
+            if (bits_per_sample != 16) {
+                return .Err(bone_error_at(.UnsupportedFormat, "wav", "only 16-bit PCM WAV is supported", payload_start + 14))
+            }
+            has_fmt = true
+        } else if (wav_match_fourcc(data, pos, 100, 97, 116, 97)) {
+            // "data" = 100, 97, 116, 97
+            data_offset = payload_start
+            data_size = chunk_size
+            has_data = true
+        }
+        let padded: u64 = chunk_size + (chunk_size & 1)
+        if (total - payload_start < padded) {
+            pos = total
+        } else {
+            pos = payload_start + padded
+        }
+    }
+    if (!has_fmt) {
+        return .Err(bone_error_at(.AssetImportFailed, "wav", "WAV missing fmt chunk", 0))
+    }
+    if (!has_data) {
+        return .Err(bone_error_at(.AssetImportFailed, "wav", "WAV missing data chunk", 0))
+    }
+    let frame_bytes: u64 = channels.to_u64() * 2
+    if (data_size % frame_bytes != 0) {
+        return .Err(bone_error_at(.AssetImportFailed, "wav", "WAV data chunk not aligned to sample frame size", data_offset))
+    }
+    let sample_count: u64 = data_size / 2
+    let samples: Vec<f32> = []
+    for i in 0..sample_count {
+        let off: u64 = data_offset + i * 2
+        let raw: u16 = match (wav_read_u16_le(data, off)) {
+            .Ok(v) => v
+            .Err(e) => { return .Err(e) }
+        }
+        samples.push(wav_pcm16_to_f32(raw))
+    }
+    .Ok(AudioClipData {
+        sample_rate: sample_rate
+        channels: channels
+        samples: samples
+    })
+}

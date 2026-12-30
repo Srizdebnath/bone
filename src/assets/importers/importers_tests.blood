@@ -1,0 +1,382 @@
+// Bone WP-9 Unit Tests — Asset Importers (TGA, OBJ, ASCII FBX, WAV)
+
+// --- Helpers ---
+
+fn imp_test_make_tga_header(id_len: u8, color_map: u8, img_type: u8, width: u16, height: u16, bpp: u8, desc: u8) -> Vec<u8> {
+    let out: Vec<u8> = [
+        id_len, color_map, img_type,
+        0, 0, 0, 0, 0,
+        0, 0, 0, 0,
+        (width & 255).to_u8(), ((width >> 8) & 255).to_u8(),
+        (height & 255).to_u8(), ((height >> 8) & 255).to_u8(),
+        bpp, desc
+    ]
+    out
+}
+
+@overflow(wrap)
+fn imp_test_push_u16_le(mut out: Vec<u8>, v: u16) {
+    out.push((v & 255).to_u8())
+    out.push(((v >> 8) & 255).to_u8())
+}
+
+@overflow(wrap)
+fn imp_test_push_u32_le(mut out: Vec<u8>, v: u32) {
+    out.push((v & 255).to_u8())
+    out.push(((v >> 8) & 255).to_u8())
+    out.push(((v >> 16) & 255).to_u8())
+    out.push(((v >> 24) & 255).to_u8())
+}
+
+fn imp_test_make_wav(audio_format: u16, channels: u16, sample_rate: u32, bits: u16, pcm_words: Vec<u16>) -> Vec<u8> {
+    let data_bytes: u32 = (pcm_words.len() * 2).to_u32()
+    let byte_rate: u32 = sample_rate * channels.to_u32() * (bits / 8).to_u32()
+    let block_align: u16 = channels * (bits / 8)
+    let riff_size: u32 = 36 + data_bytes
+    let out: Vec<u8> = [
+        82, 73, 70, 70
+    ]
+    imp_test_push_u32_le(mut out, riff_size)
+    // "WAVEfmt "
+    out.push(87)
+    out.push(65)
+    out.push(86)
+    out.push(69)
+    out.push(102)
+    out.push(109)
+    out.push(116)
+    out.push(32)
+    imp_test_push_u32_le(mut out, 16)
+    imp_test_push_u16_le(mut out, audio_format)
+    imp_test_push_u16_le(mut out, channels)
+    imp_test_push_u32_le(mut out, sample_rate)
+    imp_test_push_u32_le(mut out, byte_rate)
+    imp_test_push_u16_le(mut out, block_align)
+    imp_test_push_u16_le(mut out, bits)
+    // "data"
+    out.push(100)
+    out.push(97)
+    out.push(116)
+    out.push(97)
+    imp_test_push_u32_le(mut out, data_bytes)
+    let n: u64 = pcm_words.len()
+    for i in 0..n {
+        imp_test_push_u16_le(mut out, pcm_words[i])
+    }
+    out
+}
+
+fn imp_test_abs_f32(x: f32) -> f32 {
+    if (x < 0.0) { 0.0 - x } else { x }
+}
+
+// --- TGA Tests ---
+
+test "tga decode 24-bit bottom-left flips vertically and sets alpha 255" {
+    let bytes: Vec<u8> = imp_test_make_tga_header(0, 0, 2, 2, 2, 24, 0)
+    // Bottom row (src_y=0): red (BGR 0,0,255), green (BGR 0,255,0)
+    bytes.push(0)
+    bytes.push(0)
+    bytes.push(255)
+    bytes.push(0)
+    bytes.push(255)
+    bytes.push(0)
+    // Top row (src_y=1): blue (BGR 255,0,0), white (BGR 255,255,255)
+    bytes.push(255)
+    bytes.push(0)
+    bytes.push(0)
+    bytes.push(255)
+    bytes.push(255)
+    bytes.push(255)
+
+    match (tga_decode(bytes)) {
+        .Ok(tex) => {
+            assert tex.width == 2
+            assert tex.height == 2
+            assert tex.format == .Rgba8Unorm
+            assert tex.pixels.len() == 16
+            // dst (0,0) = blue
+            assert tex.pixels[0] == 0
+            assert tex.pixels[1] == 0
+            assert tex.pixels[2] == 255
+            assert tex.pixels[3] == 255
+            // dst (1,0) = white
+            assert tex.pixels[4] == 255
+            assert tex.pixels[5] == 255
+            assert tex.pixels[6] == 255
+            assert tex.pixels[7] == 255
+            // dst (0,1) = red
+            assert tex.pixels[8] == 255
+            assert tex.pixels[9] == 0
+            assert tex.pixels[10] == 0
+            assert tex.pixels[11] == 255
+            // dst (1,1) = green
+            assert tex.pixels[12] == 0
+            assert tex.pixels[13] == 255
+            assert tex.pixels[14] == 0
+            assert tex.pixels[15] == 255
+        }
+        .Err(_e) => { assert false }
+    }
+}
+
+test "tga decode 32-bit top-left preserves alpha and skips id field" {
+    let bytes: Vec<u8> = imp_test_make_tga_header(3, 0, 2, 2, 1, 32, 32)
+    // 3-byte image ID
+    bytes.push(65)
+    bytes.push(66)
+    bytes.push(67)
+    // Pixel 0: BGRA(10, 20, 30, 128)
+    bytes.push(10)
+    bytes.push(20)
+    bytes.push(30)
+    bytes.push(128)
+    // Pixel 1: BGRA(40, 50, 60, 200)
+    bytes.push(40)
+    bytes.push(50)
+    bytes.push(60)
+    bytes.push(200)
+
+    match (tga_decode(bytes)) {
+        .Ok(tex) => {
+            assert tex.width == 2
+            assert tex.height == 1
+            assert tex.pixels[0] == 30
+            assert tex.pixels[1] == 20
+            assert tex.pixels[2] == 10
+            assert tex.pixels[3] == 128
+            assert tex.pixels[4] == 60
+            assert tex.pixels[5] == 50
+            assert tex.pixels[6] == 40
+            assert tex.pixels[7] == 200
+        }
+        .Err(_e) => { assert false }
+    }
+}
+
+test "tga rejects truncated and unsupported inputs" {
+    let short: Vec<u8> = [0, 0, 2]
+    match (tga_decode(short)) {
+        .Ok(_t) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+
+    let rle = imp_test_make_tga_header(0, 0, 10, 1, 1, 24, 0)
+    match (tga_decode(rle)) {
+        .Ok(_t) => { assert false }
+        .Err(e) => { assert e.kind == .UnsupportedFormat }
+    }
+
+    let bad_bpp = imp_test_make_tga_header(0, 0, 2, 1, 1, 16, 0)
+    match (tga_decode(bad_bpp)) {
+        .Ok(_t) => { assert false }
+        .Err(e) => { assert e.kind == .UnsupportedFormat }
+    }
+
+    let zero_dim = imp_test_make_tga_header(0, 0, 2, 0, 4, 24, 0)
+    match (tga_decode(zero_dim)) {
+        .Ok(_t) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+
+    let trunc_pixels = imp_test_make_tga_header(0, 0, 2, 2, 2, 24, 0)
+    trunc_pixels.push(0)
+    match (tga_decode(trunc_pixels)) {
+        .Ok(_t) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+}
+
+// --- OBJ Tests ---
+
+test "obj parse triangle with positions texcoords and normals" {
+    let src: str = "# triangle\nv 0.0 0.0 0.0\nv 1.0 0.0 0.0\nv 0.0 1.5 0.0\nvt 0.0 0.0\nvt 1.0 0.0\nvt 0.5 1.0\nvn 0.0 0.0 1.0\nf 1/1/1 2/2/1 3/3/1\n"
+    match (obj_parse(src)) {
+        .Ok(mesh) => {
+            assert mesh.vertices.len() == 3
+            assert mesh.indices.len() == 3
+            assert mesh.indices[0] == 0
+            assert mesh.indices[1] == 1
+            assert mesh.indices[2] == 2
+            assert imp_test_abs_f32(mesh.vertices[1].px - 1.0) < 0.0001
+            assert imp_test_abs_f32(mesh.vertices[2].py - 1.5) < 0.0001
+            assert imp_test_abs_f32(mesh.vertices[2].u - 0.5) < 0.0001
+            assert imp_test_abs_f32(mesh.vertices[2].v - 1.0) < 0.0001
+            assert imp_test_abs_f32(mesh.vertices[0].nz - 1.0) < 0.0001
+        }
+        .Err(_e) => { assert false }
+    }
+}
+
+test "obj parse quad fan triangulation negative indices and v//vn" {
+    let src: str = "o quad\r\nv -1 0 0\r\nv 1 0 0\r\nv 1 1 0\r\nv -1 1 0\r\nvn 0 0 1\r\nf -4//-1 -3//-1 -2//-1 -1//-1\r\n"
+    match (obj_parse(src)) {
+        .Ok(mesh) => {
+            assert mesh.vertices.len() == 4
+            assert mesh.indices.len() == 6
+            assert mesh.indices[0] == 0
+            assert mesh.indices[1] == 1
+            assert mesh.indices[2] == 2
+            assert mesh.indices[3] == 0
+            assert mesh.indices[4] == 2
+            assert mesh.indices[5] == 3
+            assert imp_test_abs_f32(mesh.vertices[0].px - (0.0 - 1.0)) < 0.0001
+            assert imp_test_abs_f32(mesh.vertices[3].nz - 1.0) < 0.0001
+        }
+        .Err(_e) => { assert false }
+    }
+}
+
+test "obj rejects invalid indices short faces and malformed floats" {
+    match (obj_parse("v 0 0 0\nf 1 2 3\n")) {
+        .Ok(_m) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+    match (obj_parse("v 0 0 0\nf 0 1 1\n")) {
+        .Ok(_m) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+    match (obj_parse("v 0 0 0\nv 1 0 0\nf 1 2\n")) {
+        .Ok(_m) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+    match (obj_parse("v abc 0 0\n")) {
+        .Ok(_m) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+}
+
+// --- FBX ASCII Tests ---
+
+test "fbx rejects binary FBX magic with UnsupportedFormat" {
+    let bin: Vec<u8> = fbx_str_to_bytes("Kaydara FBX Binary  \u{0000}")
+    assert fbx_is_binary(bin)
+    match (fbx_validate_ascii(bin)) {
+        .Ok(_info) => { assert false }
+        .Err(e) => {
+            assert e.kind == .UnsupportedFormat
+            assert e.offset == 0
+        }
+    }
+}
+
+test "fbx accepts valid ASCII subset and extracts metadata" {
+    let ascii: str = "; FBX 7.4.0 project file\nFBXHeaderExtension: {\n    FBXVersion: 7400\n}\nObjects: {\n    Geometry: 1, \"Geometry::Cube\", \"Mesh\" {\n        Vertices: *3 {\n            a: 0,0,0\n        }\n    }\n    Geometry: 2, \"Geometry::Plane\", \"Mesh\" {}\n}\n"
+    match (fbx_validate_ascii_str(ascii)) {
+        .Ok(info) => {
+            assert info.version == 7400
+            assert info.has_header_extension
+            assert info.has_objects
+            assert info.geometry_count == 2
+        }
+        .Err(_e) => { assert false }
+    }
+}
+
+test "fbx rejects empty and non-FBX text" {
+    match (fbx_validate_ascii_str("")) {
+        .Ok(_i) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+    match (fbx_validate_ascii_str("hello world not an fbx file")) {
+        .Ok(_i) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+}
+
+// --- WAV Tests ---
+
+test "wav decode mono 16-bit PCM normalizes samples" {
+    // 0, 16384 (+0.5), 32768 (-32768 -> -1.0), 32767 (~+0.99997)
+    let words: Vec<u16> = [0, 16384, 32768, 32767]
+    let bytes = imp_test_make_wav(1, 1, 44100, 16, words)
+    match (wav_decode(bytes)) {
+        .Ok(clip) => {
+            assert clip.sample_rate == 44100
+            assert clip.channels == 1
+            assert clip.samples.len() == 4
+            assert imp_test_abs_f32(clip.samples[0] - 0.0) < 0.0001
+            assert imp_test_abs_f32(clip.samples[1] - 0.5) < 0.0001
+            assert imp_test_abs_f32(clip.samples[2] - (0.0 - 1.0)) < 0.0001
+            assert clip.samples[3] > 0.999
+            assert clip.samples[3] < 1.0
+        }
+        .Err(_e) => { assert false }
+    }
+}
+
+test "wav decode stereo skips unknown odd-sized chunk" {
+    // Build a valid stereo WAV then insert a JUNK chunk of size 3 (padded to 4) before data
+    let base: Vec<u8> = imp_test_make_wav(1, 2, 48000, 16, [0, 16384, 49152, 0])
+    let with_junk: Vec<u8> = []
+    for i in 0..36 {
+        with_junk.push(base[i])
+    }
+    // "JUNK" size 3 + 3 bytes payload + 1 pad byte
+    with_junk.push(74)
+    with_junk.push(85)
+    with_junk.push(78)
+    with_junk.push(75)
+    imp_test_push_u32_le(mut with_junk, 3)
+    with_junk.push(1)
+    with_junk.push(2)
+    with_junk.push(3)
+    with_junk.push(0)
+    // Append original "data" chunk from offset 36
+    let n: u64 = base.len()
+    for i in 36..n {
+        with_junk.push(base[i])
+    }
+    match (wav_decode(with_junk)) {
+        .Ok(clip) => {
+            assert clip.sample_rate == 48000
+            assert clip.channels == 2
+            assert clip.samples.len() == 4
+            assert imp_test_abs_f32(clip.samples[1] - 0.5) < 0.0001
+            assert imp_test_abs_f32(clip.samples[2] - (0.0 - 0.5)) < 0.0001
+        }
+        .Err(_e) => { assert false }
+    }
+}
+
+test "wav rejects invalid headers non-PCM wrong bit depth and truncation" {
+    let short: Vec<u8> = [82, 73, 70, 70]
+    match (wav_decode(short)) {
+        .Ok(_c) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+
+    let bad_riff = imp_test_make_wav(1, 1, 44100, 16, [0])
+    bad_riff[0] = 88
+    match (wav_decode(bad_riff)) {
+        .Ok(_c) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+
+    let bad_wave = imp_test_make_wav(1, 1, 44100, 16, [0])
+    bad_wave[8] = 88
+    match (wav_decode(bad_wave)) {
+        .Ok(_c) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+
+    let ieee_float = imp_test_make_wav(3, 1, 44100, 16, [0])
+    match (wav_decode(ieee_float)) {
+        .Ok(_c) => { assert false }
+        .Err(e) => { assert e.kind == .UnsupportedFormat }
+    }
+
+    let pcm_8bit = imp_test_make_wav(1, 1, 44100, 8, [0])
+    match (wav_decode(pcm_8bit)) {
+        .Ok(_c) => { assert false }
+        .Err(e) => { assert e.kind == .UnsupportedFormat }
+    }
+
+    let trunc_data = imp_test_make_wav(1, 1, 44100, 16, [0, 1, 2, 3])
+    let _d1 = trunc_data.pop()?
+    let _d2 = trunc_data.pop()?
+    match (wav_decode(trunc_data)) {
+        .Ok(_c) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+}
