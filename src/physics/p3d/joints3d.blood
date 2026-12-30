@@ -1,0 +1,215 @@
+// Bone WP-3 Physics 3D — Constraint Joints (Fixed, Distance, Ball-and-Socket)
+// Pure deterministic simulation (FR-PHY-006, FR-PHY-009). ZERO I/O/Clock/RNG.
+
+/// Keeps body B rigidly at a fixed position offset and orientation relative to body A.
+@derive(Copy, Eq)
+pub struct FixedJoint3D {
+    pub idx_a: u32
+    pub idx_b: u32
+    pub target_offset: Vec3
+    pub target_rotation: Quat
+    pub stiffness: f32
+}
+
+pub fn fixed_joint_3d_new(idx_a: u32, idx_b: u32, target_offset: Vec3) -> FixedJoint3D {
+    FixedJoint3D {
+        idx_a: idx_a
+        idx_b: idx_b
+        target_offset: target_offset
+        target_rotation: quat_identity()
+        stiffness: 1.0
+    }
+}
+
+/// Solves a FixedJoint3D by correcting relative position, velocity, and orientation.
+pub fn solve_fixed_joint_3d(mut bodies: Vec<RigidBody3D>, joint: FixedJoint3D, dt: f32) {
+    if (joint.idx_a.to_u64() >= bodies.len() || joint.idx_b.to_u64() >= bodies.len()) {
+        return
+    }
+    let a = bodies[joint.idx_a.to_u64()]
+    let b = bodies[joint.idx_b.to_u64()]
+    let inv_mass_sum = a.inv_mass + b.inv_mass
+    if (inv_mass_sum <= P3D_EPSILON) {
+        return
+    }
+
+    let world_offset = p3d_quat_rotate_vec3(a.rotation, joint.target_offset)
+    let desired_b = vec3_add(a.position, world_offset)
+    let error = vec3_sub(desired_b, b.position)
+    let k = p3d_clamp(joint.stiffness, 0.0, 1.0)
+    let pos_corr = vec3_scale(error, k / inv_mass_sum)
+
+    if (a.inv_mass > 0.0) {
+        a.position = vec3_sub(a.position, vec3_scale(pos_corr, a.inv_mass))
+    }
+    if (b.inv_mass > 0.0) {
+        b.position = vec3_add(b.position, vec3_scale(pos_corr, b.inv_mass))
+    }
+
+    // Match linear velocities along the constraint.
+    let rel_vel = vec3_sub(b.linear_velocity, a.linear_velocity)
+    let vel_corr = vec3_scale(rel_vel, k / inv_mass_sum)
+    if (a.inv_mass > 0.0) {
+        a.linear_velocity = vec3_add(a.linear_velocity, vec3_scale(vel_corr, a.inv_mass))
+    }
+    if (b.inv_mass > 0.0) {
+        b.linear_velocity = vec3_sub(b.linear_velocity, vec3_scale(vel_corr, b.inv_mass))
+    }
+
+    // Keep relative orientation locked.
+    let target_rot = p3d_quat_normalize(p3d_quat_mul(a.rotation, joint.target_rotation))
+    if (b.inv_mass > 0.0 && a.inv_mass == 0.0) {
+        b.rotation = target_rot
+        b.angular_velocity = a.angular_velocity
+    } else if (a.inv_mass > 0.0 && b.inv_mass == 0.0) {
+        a.angular_velocity = b.angular_velocity
+    } else {
+        let avg_omega = vec3_scale(vec3_add(a.angular_velocity, b.angular_velocity), 0.5)
+        a.angular_velocity = avg_omega
+        b.angular_velocity = avg_omega
+        if (dt > 0.0) {
+            b.rotation = target_rot
+        }
+    }
+
+    bodies[joint.idx_a.to_u64()] = a
+    bodies[joint.idx_b.to_u64()] = b
+}
+
+/// Maintains a constant Euclidean distance between anchor points on bodies A and B.
+@derive(Copy, Eq)
+pub struct DistanceJoint3D {
+    pub idx_a: u32
+    pub idx_b: u32
+    pub local_anchor_a: Vec3
+    pub local_anchor_b: Vec3
+    pub rest_length: f32
+    pub stiffness: f32
+    pub damping: f32
+}
+
+pub fn distance_joint_3d_new(idx_a: u32, idx_b: u32, rest_length: f32) -> DistanceJoint3D {
+    DistanceJoint3D {
+        idx_a: idx_a
+        idx_b: idx_b
+        local_anchor_a: vec3_zero()
+        local_anchor_b: vec3_zero()
+        rest_length: p3d_max(rest_length, 0.0)
+        stiffness: 1.0
+        damping: 0.1
+    }
+}
+
+/// Solves a DistanceJoint3D constraint (position projection + velocity damping).
+pub fn solve_distance_joint_3d(mut bodies: Vec<RigidBody3D>, joint: DistanceJoint3D, _dt: f32) {
+    if (joint.idx_a.to_u64() >= bodies.len() || joint.idx_b.to_u64() >= bodies.len()) {
+        return
+    }
+    let a = bodies[joint.idx_a.to_u64()]
+    let b = bodies[joint.idx_b.to_u64()]
+    let inv_mass_sum = a.inv_mass + b.inv_mass
+    if (inv_mass_sum <= P3D_EPSILON) {
+        return
+    }
+
+    let anchor_a = vec3_add(a.position, p3d_quat_rotate_vec3(a.rotation, joint.local_anchor_a))
+    let anchor_b = vec3_add(b.position, p3d_quat_rotate_vec3(b.rotation, joint.local_anchor_b))
+    let delta = vec3_sub(anchor_b, anchor_a)
+    let dist = p3d_vec3_len(delta)
+    if (dist <= P3D_EPSILON) {
+        return
+    }
+
+    let dir = vec3_scale(delta, 1.0 / dist)
+    let diff = dist - joint.rest_length
+    let k = p3d_clamp(joint.stiffness, 0.0, 1.0)
+    let corr = vec3_scale(dir, (diff * k) / inv_mass_sum)
+
+    if (a.inv_mass > 0.0) {
+        a.position = vec3_add(a.position, vec3_scale(corr, a.inv_mass))
+    }
+    if (b.inv_mass > 0.0) {
+        b.position = vec3_sub(b.position, vec3_scale(corr, b.inv_mass))
+    }
+
+    let rel_vel = vec3_sub(b.linear_velocity, a.linear_velocity)
+    let vel_along_dir = vec3_dot(rel_vel, dir)
+    let damp_impulse = vec3_scale(dir, (vel_along_dir * joint.damping) / inv_mass_sum)
+    if (a.inv_mass > 0.0) {
+        a.linear_velocity = vec3_add(a.linear_velocity, vec3_scale(damp_impulse, a.inv_mass))
+    }
+    if (b.inv_mass > 0.0) {
+        b.linear_velocity = vec3_sub(b.linear_velocity, vec3_scale(damp_impulse, b.inv_mass))
+    }
+
+    bodies[joint.idx_a.to_u64()] = a
+    bodies[joint.idx_b.to_u64()] = b
+}
+
+/// Pins two local anchor points together while allowing free rotation (3-DOF pivot).
+@derive(Copy, Eq)
+pub struct BallSocketJoint3D {
+    pub idx_a: u32
+    pub idx_b: u32
+    pub local_anchor_a: Vec3
+    pub local_anchor_b: Vec3
+    pub stiffness: f32
+}
+
+pub fn ball_socket_joint_3d_new(idx_a: u32, idx_b: u32, local_anchor_a: Vec3, local_anchor_b: Vec3) -> BallSocketJoint3D {
+    BallSocketJoint3D {
+        idx_a: idx_a
+        idx_b: idx_b
+        local_anchor_a: local_anchor_a
+        local_anchor_b: local_anchor_b
+        stiffness: 1.0
+    }
+}
+
+/// Solves a BallSocketJoint3D by driving the world anchor points together.
+pub fn solve_ball_socket_joint_3d(mut bodies: Vec<RigidBody3D>, joint: BallSocketJoint3D, _dt: f32) {
+    if (joint.idx_a.to_u64() >= bodies.len() || joint.idx_b.to_u64() >= bodies.len()) {
+        return
+    }
+    let a = bodies[joint.idx_a.to_u64()]
+    let b = bodies[joint.idx_b.to_u64()]
+    let inv_mass_sum = a.inv_mass + b.inv_mass
+    if (inv_mass_sum <= P3D_EPSILON) {
+        return
+    }
+
+    let r_a = p3d_quat_rotate_vec3(a.rotation, joint.local_anchor_a)
+    let r_b = p3d_quat_rotate_vec3(b.rotation, joint.local_anchor_b)
+    let anchor_a = vec3_add(a.position, r_a)
+    let anchor_b = vec3_add(b.position, r_b)
+    let error = vec3_sub(anchor_a, anchor_b)
+    let k = p3d_clamp(joint.stiffness, 0.0, 1.0)
+    let corr = vec3_scale(error, k / inv_mass_sum)
+
+    if (a.inv_mass > 0.0) {
+        a.position = vec3_sub(a.position, vec3_scale(corr, a.inv_mass))
+    }
+    if (b.inv_mass > 0.0) {
+        b.position = vec3_add(b.position, vec3_scale(corr, b.inv_mass))
+    }
+
+    // Cancel relative anchor velocity along the error direction.
+    let err_len = p3d_vec3_len(error)
+    if (err_len > P3D_EPSILON) {
+        let dir = vec3_scale(error, 1.0 / err_len)
+        let vel_a = vec3_add(a.linear_velocity, vec3_cross(a.angular_velocity, r_a))
+        let vel_b = vec3_add(b.linear_velocity, vec3_cross(b.angular_velocity, r_b))
+        let rel_vel_along = vec3_dot(vec3_sub(vel_b, vel_a), dir)
+        let j = (rel_vel_along * k) / inv_mass_sum
+        let impulse = vec3_scale(dir, j)
+        if (a.inv_mass > 0.0) {
+            a.linear_velocity = vec3_add(a.linear_velocity, vec3_scale(impulse, a.inv_mass))
+        }
+        if (b.inv_mass > 0.0) {
+            b.linear_velocity = vec3_sub(b.linear_velocity, vec3_scale(impulse, b.inv_mass))
+        }
+    }
+
+    bodies[joint.idx_a.to_u64()] = a
+    bodies[joint.idx_b.to_u64()] = b
+}

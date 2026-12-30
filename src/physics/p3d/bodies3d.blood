@@ -1,0 +1,337 @@
+// Bone WP-3 Physics 3D — Rigid Bodies, Shapes, Math Helpers & Euler Integration
+// Pure deterministic simulation (FR-PHY-004, FR-PHY-009). ZERO I/O/Clock/RNG.
+
+pub const P3D_EPSILON: f32 = 0.00001
+pub const P3D_DEFAULT_GRAVITY_Y: f32 = -9.81
+
+pub fn p3d_abs(x: f32) -> f32 {
+    if (x < 0.0) { -x } else { x }
+}
+
+pub fn p3d_min(a: f32, b: f32) -> f32 {
+    if (a < b) { a } else { b }
+}
+
+pub fn p3d_max(a: f32, b: f32) -> f32 {
+    if (a > b) { a } else { b }
+}
+
+pub fn p3d_clamp(x: f32, lo: f32, hi: f32) -> f32 {
+    p3d_min(p3d_max(x, lo), hi)
+}
+
+/// Deterministic f32 square root using Newton-Raphson iterations.
+pub fn p3d_sqrt(x: f32) -> f32 {
+    if (x <= 0.0) {
+        return 0.0
+    }
+    let guess: f32 = if (x > 1.0) { x * 0.5 } else { 1.0 }
+    let i: u32 = 0
+    while (i < 12) {
+        guess = 0.5 * (guess + x / guess)
+        i += 1
+    }
+    guess
+}
+
+pub fn p3d_vec3_neg(v: Vec3) -> Vec3 {
+    vec3(-v.x, -v.y, -v.z)
+}
+
+pub fn p3d_vec3_len(v: Vec3) -> f32 {
+    p3d_sqrt(vec3_len_sq(v))
+}
+
+pub fn p3d_vec3_normalize(v: Vec3) -> Vec3 {
+    let len = p3d_vec3_len(v)
+    if (len <= P3D_EPSILON) {
+        vec3_zero()
+    } else {
+        vec3_scale(v, 1.0 / len)
+    }
+}
+
+pub fn p3d_vec3_dist(a: Vec3, b: Vec3) -> f32 {
+    p3d_vec3_len(vec3_sub(b, a))
+}
+
+pub fn p3d_quat_mul(a: Quat, b: Quat) -> Quat {
+    Quat {
+        x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y
+        y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x
+        z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w
+        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z
+    }
+}
+
+pub fn p3d_quat_normalize(q: Quat) -> Quat {
+    let len_sq = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w
+    let len = p3d_sqrt(len_sq)
+    if (len <= P3D_EPSILON) {
+        quat_identity()
+    } else {
+        let inv = 1.0 / len
+        Quat { x: q.x * inv, y: q.y * inv, z: q.z * inv, w: q.w * inv }
+    }
+}
+
+pub fn p3d_quat_rotate_vec3(q: Quat, v: Vec3) -> Vec3 {
+    let u = vec3(q.x, q.y, q.z)
+    let s = q.w
+    let uv = vec3_cross(u, v)
+    let uuv = vec3_cross(u, uv)
+    vec3_add(v, vec3_scale(vec3_add(vec3_scale(uv, s), uuv), 2.0))
+}
+
+pub fn p3d_quat_integrate(q: Quat, omega: Vec3, dt: f32) -> Quat {
+    let spin = Quat { x: omega.x, y: omega.y, z: omega.z, w: 0.0 }
+    let dq = p3d_quat_mul(spin, q)
+    let half_dt = 0.5 * dt
+    p3d_quat_normalize(Quat {
+        x: q.x + dq.x * half_dt
+        y: q.y + dq.y * half_dt
+        z: q.z + dq.z * half_dt
+        w: q.w + dq.w * half_dt
+    })
+}
+
+/// 3D rigid body motion type (FR-PHY-004).
+@derive(Copy, Eq)
+pub enum BodyType3D {
+    Dynamic
+    Kinematic
+    Static
+}
+
+/// 3D collision shape primitives (FR-PHY-004).
+@derive(Copy, Eq)
+pub enum Shape3D {
+    /// Sphere with radius.
+    Sphere(f32)
+    /// Axis-aligned box with half-extents (hx, hy, hz).
+    Box(Vec3)
+    /// Vertical capsule with radius and half-height (along Y axis).
+    Capsule(f32, f32)
+}
+
+/// 3D rigid body state and material parameters.
+@derive(Copy, Eq)
+pub struct RigidBody3D {
+    pub id: u32
+    pub body_type: BodyType3D
+    pub position: Vec3
+    pub rotation: Quat
+    pub linear_velocity: Vec3
+    pub angular_velocity: Vec3
+    pub force_accum: Vec3
+    pub torque_accum: Vec3
+    pub mass: f32
+    pub inv_mass: f32
+    pub inv_inertia: Vec3
+    pub restitution: f32
+    pub friction: f32
+    pub linear_damping: f32
+    pub angular_damping: f32
+    pub gravity_scale: f32
+    pub shape: Shape3D
+    pub is_trigger: bool
+    pub is_awake: bool
+}
+
+pub fn rigid_body_3d_compute_inv_inertia(body_type: BodyType3D, mass: f32, shape: Shape3D) -> Vec3 {
+    match body_type {
+        .Static => vec3_zero()
+        .Kinematic => vec3_zero()
+        .Dynamic => {
+            if (mass <= P3D_EPSILON) {
+                return vec3_zero()
+            }
+            match shape {
+                .Sphere(r) => {
+                    let i = 0.4 * mass * r * r
+                    if (i <= P3D_EPSILON) { vec3_zero() } else { vec3(1.0 / i, 1.0 / i, 1.0 / i) }
+                }
+                .Box(ext) => {
+                    let w = ext.x * 2.0
+                    let h = ext.y * 2.0
+                    let d = ext.z * 2.0
+                    let ix = (mass / 12.0) * (h * h + d * d)
+                    let iy = (mass / 12.0) * (w * w + d * d)
+                    let iz = (mass / 12.0) * (w * w + h * h)
+                    vec3(
+                        if (ix <= P3D_EPSILON) { 0.0 } else { 1.0 / ix }
+                        if (iy <= P3D_EPSILON) { 0.0 } else { 1.0 / iy }
+                        if (iz <= P3D_EPSILON) { 0.0 } else { 1.0 / iz }
+                    )
+                }
+                .Capsule(r, hh) => {
+                    let h = hh * 2.0 + r * 2.0
+                    let ix = (mass / 12.0) * (3.0 * r * r + h * h)
+                    let iy = 0.5 * mass * r * r
+                    vec3(
+                        if (ix <= P3D_EPSILON) { 0.0 } else { 1.0 / ix }
+                        if (iy <= P3D_EPSILON) { 0.0 } else { 1.0 / iy }
+                        if (ix <= P3D_EPSILON) { 0.0 } else { 1.0 / ix }
+                    )
+                }
+            }
+        }
+    }
+}
+
+pub fn rigid_body_3d_new(id: u32, body_type: BodyType3D, pos: Vec3, mass: f32, shape: Shape3D) -> RigidBody3D {
+    let eff_mass = match body_type {
+        .Dynamic => if (mass <= P3D_EPSILON) { 1.0 } else { mass }
+        .Kinematic => 0.0
+        .Static => 0.0
+    }
+    let inv_mass = match body_type {
+        .Dynamic => 1.0 / eff_mass
+        .Kinematic => 0.0
+        .Static => 0.0
+    }
+    RigidBody3D {
+        id: id
+        body_type: body_type
+        position: pos
+        rotation: quat_identity()
+        linear_velocity: vec3_zero()
+        angular_velocity: vec3_zero()
+        force_accum: vec3_zero()
+        torque_accum: vec3_zero()
+        mass: eff_mass
+        inv_mass: inv_mass
+        inv_inertia: rigid_body_3d_compute_inv_inertia(body_type, eff_mass, shape)
+        restitution: 0.2
+        friction: 0.5
+        linear_damping: 0.01
+        angular_damping: 0.02
+        gravity_scale: 1.0
+        shape: shape
+        is_trigger: false
+        is_awake: true
+    }
+}
+
+pub fn rigid_body_3d_is_dynamic(body: RigidBody3D) -> bool {
+    body.body_type == .Dynamic
+}
+
+pub fn rigid_body_3d_is_static(body: RigidBody3D) -> bool {
+    body.body_type == .Static
+}
+
+pub fn rigid_body_3d_is_kinematic(body: RigidBody3D) -> bool {
+    body.body_type == .Kinematic
+}
+
+pub fn rigid_body_3d_set_material(mut body: RigidBody3D, restitution: f32, friction: f32) {
+    body.restitution = p3d_clamp(restitution, 0.0, 1.0)
+    body.friction = p3d_max(friction, 0.0)
+}
+
+pub fn rigid_body_3d_apply_force(mut body: RigidBody3D, force: Vec3) {
+    if (body.body_type != .Dynamic) {
+        return
+    }
+    body.force_accum = vec3_add(body.force_accum, force)
+    body.is_awake = true
+}
+
+pub fn rigid_body_3d_apply_impulse(mut body: RigidBody3D, impulse: Vec3) {
+    if (body.body_type != .Dynamic) {
+        return
+    }
+    body.linear_velocity = vec3_add(body.linear_velocity, vec3_scale(impulse, body.inv_mass))
+    body.is_awake = true
+}
+
+pub fn rigid_body_3d_apply_impulse_at_point(mut body: RigidBody3D, impulse: Vec3, world_point: Vec3) {
+    if (body.body_type != .Dynamic) {
+        return
+    }
+    body.linear_velocity = vec3_add(body.linear_velocity, vec3_scale(impulse, body.inv_mass))
+    let r = vec3_sub(world_point, body.position)
+    let torque_imp = vec3_cross(r, impulse)
+    body.angular_velocity = vec3_add(
+        body.angular_velocity
+        vec3(
+            torque_imp.x * body.inv_inertia.x
+            torque_imp.y * body.inv_inertia.y
+            torque_imp.z * body.inv_inertia.z
+        )
+    )
+    body.is_awake = true
+}
+
+pub fn rigid_body_3d_clear_forces(mut body: RigidBody3D) {
+    body.force_accum = vec3_zero()
+    body.torque_accum = vec3_zero()
+}
+
+/// Semi-implicit Euler step (velocity update from gravity + accumulated forces).
+pub fn rigid_body_3d_integrate_forces(mut body: RigidBody3D, gravity: Vec3, dt: f32) {
+    if (body.body_type != .Dynamic || !body.is_awake) {
+        return
+    }
+    let accel = vec3_add(
+        vec3_scale(gravity, body.gravity_scale)
+        vec3_scale(body.force_accum, body.inv_mass)
+    )
+    body.linear_velocity = vec3_add(body.linear_velocity, vec3_scale(accel, dt))
+    let ang_accel = vec3(
+        body.torque_accum.x * body.inv_inertia.x
+        body.torque_accum.y * body.inv_inertia.y
+        body.torque_accum.z * body.inv_inertia.z
+    )
+    body.angular_velocity = vec3_add(body.angular_velocity, vec3_scale(ang_accel, dt))
+
+    let lin_damp = p3d_clamp(1.0 - body.linear_damping * dt, 0.0, 1.0)
+    let ang_damp = p3d_clamp(1.0 - body.angular_damping * dt, 0.0, 1.0)
+    body.linear_velocity = vec3_scale(body.linear_velocity, lin_damp)
+    body.angular_velocity = vec3_scale(body.angular_velocity, ang_damp)
+}
+
+/// Semi-implicit Euler step (position + orientation update from velocity).
+pub fn rigid_body_3d_integrate_velocity(mut body: RigidBody3D, dt: f32) {
+    if (body.body_type == .Static || !body.is_awake) {
+        return
+    }
+    body.position = vec3_add(body.position, vec3_scale(body.linear_velocity, dt))
+    if (vec3_len_sq(body.angular_velocity) > P3D_EPSILON * P3D_EPSILON) {
+        body.rotation = p3d_quat_integrate(body.rotation, body.angular_velocity, dt)
+    }
+}
+
+/// Advances a single rigid body by dt using semi-implicit Euler integration.
+pub fn rigid_body_3d_step(mut body: RigidBody3D, gravity: Vec3, dt: f32) {
+    rigid_body_3d_integrate_forces(mut body, gravity, dt)
+    rigid_body_3d_integrate_velocity(mut body, dt)
+    rigid_body_3d_clear_forces(mut body)
+}
+
+/// Computes the world-space Aabb3D bounding a RigidBody3D.
+pub fn rigid_body_3d_aabb(body: RigidBody3D) -> Aabb3D {
+    match body.shape {
+        .Sphere(r) => {
+            let ext = vec3(r, r, r)
+            Aabb3D {
+                min: vec3_sub(body.position, ext)
+                max: vec3_add(body.position, ext)
+            }
+        }
+        .Box(half_ext) => {
+            Aabb3D {
+                min: vec3_sub(body.position, half_ext)
+                max: vec3_add(body.position, half_ext)
+            }
+        }
+        .Capsule(r, hh) => {
+            let ext = vec3(r, r + hh, r)
+            Aabb3D {
+                min: vec3_sub(body.position, ext)
+                max: vec3_add(body.position, ext)
+            }
+        }
+    }
+}

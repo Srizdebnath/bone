@@ -1,0 +1,241 @@
+// Bone WP-3 Physics 3D Unit & Determinism Tests (FR-PHY-004..010)
+
+test "p3d gravity euler integration and aabb bounds" {
+    let sphere = rigid_body_3d_new(1, .Dynamic, vec3(0.0, 10.0, 0.0), 2.0, .Sphere(0.5))
+    let wall = rigid_body_3d_new(2, .Static, vec3(0.0, 0.0, 0.0), 0.0, .Box(vec3(5.0, 0.5, 5.0)))
+    let cap = rigid_body_3d_new(3, .Kinematic, vec3(1.0, 2.0, 0.0), 0.0, .Capsule(0.4, 0.6))
+    let gravity = vec3(0.0, P3D_DEFAULT_GRAVITY_Y, 0.0)
+
+    let step: u32 = 0
+    while (step < 60) {
+        rigid_body_3d_step(mut sphere, gravity, FIXED_DT_F32)
+        rigid_body_3d_step(mut wall, gravity, FIXED_DT_F32)
+        step += 1
+    }
+
+    assert sphere.position.y < 10.0
+    assert sphere.linear_velocity.y < 0.0
+    assert wall.position.y == 0.0
+    assert wall.inv_mass == 0.0
+
+    let sa = rigid_body_3d_aabb(sphere)
+    assert p3d_abs((sa.max.y - sa.min.y) - 1.0) < 0.001
+
+    let wa = rigid_body_3d_aabb(wall)
+    assert wa.min.x == -5.0
+    assert wa.max.x == 5.0
+
+    let ca = rigid_body_3d_aabb(cap)
+    assert p3d_abs((ca.max.y - ca.min.y) - 2.0) < 0.001
+}
+
+test "p3d sphere sphere collision and restitution" {
+    let a = rigid_body_3d_new(1, .Dynamic, vec3(0.0, 0.0, 0.0), 1.0, .Sphere(1.0))
+    let b = rigid_body_3d_new(2, .Dynamic, vec3(1.5, 0.0, 0.0), 1.0, .Sphere(1.0))
+    a.linear_velocity = vec3(4.0, 0.0, 0.0)
+    b.linear_velocity = vec3(-4.0, 0.0, 0.0)
+    rigid_body_3d_set_material(mut a, 1.0, 0.0)
+    rigid_body_3d_set_material(mut b, 1.0, 0.0)
+
+    match detect_contact_3d(a, b, 0, 1) {
+        .Some(m) => {
+            assert m.normal.x > 0.99
+            assert p3d_abs(m.penetration - 0.5) < 0.001
+            resolve_contact_3d(mut a, mut b, m)
+            assert a.linear_velocity.x < 0.0
+            assert b.linear_velocity.x > 0.0
+            positional_correction_3d(mut a, mut b, m, 1.0, 0.0)
+            assert (b.position.x - a.position.x) >= 1.99
+        }
+        .None => assert false
+    }
+}
+
+test "p3d sphere box collision and friction" {
+    let floor = rigid_body_3d_new(1, .Static, vec3(0.0, -0.5, 0.0), 0.0, .Box(vec3(10.0, 0.5, 10.0)))
+    let ball = rigid_body_3d_new(2, .Dynamic, vec3(0.0, 0.4, 0.0), 1.0, .Sphere(0.5))
+    ball.linear_velocity = vec3(5.0, -2.0, 0.0)
+    rigid_body_3d_set_material(mut floor, 0.5, 0.8)
+    rigid_body_3d_set_material(mut ball, 0.5, 0.8)
+
+    match detect_contact_3d(ball, floor, 0, 1) {
+        .Some(m) => {
+            assert m.normal.y < -0.99
+            assert p3d_abs(m.penetration - 0.1) < 0.001
+            resolve_contact_3d(mut ball, mut floor, m)
+            assert ball.linear_velocity.y > 0.0
+            assert ball.linear_velocity.x < 5.0
+            assert floor.linear_velocity.x == 0.0
+            assert floor.linear_velocity.y == 0.0
+        }
+        .None => assert false
+    }
+}
+
+test "p3d box box collision detection and solve" {
+    let bodies: Vec<RigidBody3D> = Vec.new()
+    let a = rigid_body_3d_new(10, .Static, vec3(0.0, 0.0, 0.0), 0.0, .Box(vec3(1.0, 1.0, 1.0)))
+    let b = rigid_body_3d_new(20, .Dynamic, vec3(0.0, 1.8, 0.0), 1.0, .Box(vec3(1.0, 1.0, 1.0)))
+    b.linear_velocity = vec3(0.0, -3.0, 0.0)
+    bodies.push(a)
+    bodies.push(b)
+
+    let manifolds = broadphase_detect_3d(bodies)
+    assert manifolds.len() == 1
+    assert p3d_abs(manifolds[0].penetration - 0.2) < 0.001
+    solve_contacts_3d(mut bodies, manifolds, 4)
+    assert bodies[1].linear_velocity.y >= 0.0
+    assert bodies[1].position.y > 1.8
+}
+
+test "p3d canonical collision event diffing" {
+    let tracker = collision_tracker_3d_new()
+
+    // Step 1: (5, 2) enters as canonical (2, 5).
+    let step1: Vec<PairKey> = Vec.new()
+    step1.push(PairKey { a: 5, b: 2 })
+    step1.push(PairKey { a: 2, b: 5 })
+    let ev1 = collision_tracker_3d_diff(mut tracker, step1)
+    assert ev1.len() == 1
+    assert ev1[0].pair == pair_key_canonical(2, 5)
+    assert ev1[0].kind == .Enter
+
+    // Step 2: (2, 5) stays, (1, 9) enters.
+    let step2: Vec<PairKey> = Vec.new()
+    step2.push(PairKey { a: 2, b: 5 })
+    step2.push(PairKey { a: 9, b: 1 })
+    let ev2 = collision_tracker_3d_diff(mut tracker, step2)
+    assert ev2.len() == 2
+    assert ev2[0].kind == .Stay
+    assert ev2[1].kind == .Enter
+
+    // Step 3: (2, 5) exits, (1, 9) stays.
+    let step3: Vec<PairKey> = Vec.new()
+    step3.push(PairKey { a: 1, b: 9 })
+    let ev3 = collision_tracker_3d_diff(mut tracker, step3)
+    assert ev3.len() == 2
+    let saw_stay = false
+    let saw_exit = false
+    let i: u64 = 0
+    while (i < ev3.len()) {
+        if (ev3[i].kind == .Stay && ev3[i].pair == pair_key_canonical(1, 9)) {
+            saw_stay = true
+        }
+        if (ev3[i].kind == .Exit && ev3[i].pair == pair_key_canonical(2, 5)) {
+            saw_exit = true
+        }
+        i += 1
+    }
+    assert saw_stay
+    assert saw_exit
+}
+
+test "p3d fixed distance and ball socket joints" {
+    // FixedJoint3D
+    let fb: Vec<RigidBody3D> = Vec.new()
+    fb.push(rigid_body_3d_new(1, .Static, vec3(0.0, 0.0, 0.0), 0.0, .Sphere(0.5)))
+    fb.push(rigid_body_3d_new(2, .Dynamic, vec3(3.0, 2.0, 0.0), 1.0, .Sphere(0.5)))
+    let fj = fixed_joint_3d_new(0, 1, vec3(1.0, 0.0, 0.0))
+    solve_fixed_joint_3d(mut fb, fj, FIXED_DT_F32)
+    assert p3d_vec3_dist(fb[1].position, vec3(1.0, 0.0, 0.0)) < 0.001
+
+    // DistanceJoint3D
+    let db: Vec<RigidBody3D> = Vec.new()
+    db.push(rigid_body_3d_new(1, .Static, vec3(0.0, 0.0, 0.0), 0.0, .Sphere(0.5)))
+    db.push(rigid_body_3d_new(2, .Dynamic, vec3(5.0, 0.0, 0.0), 1.0, .Sphere(0.5)))
+    let dj = distance_joint_3d_new(0, 1, 2.0)
+    solve_distance_joint_3d(mut db, dj, FIXED_DT_F32)
+    assert p3d_abs(p3d_vec3_dist(db[0].position, db[1].position) - 2.0) < 0.001
+
+    // BallSocketJoint3D
+    let bb: Vec<RigidBody3D> = Vec.new()
+    bb.push(rigid_body_3d_new(1, .Static, vec3(0.0, 0.0, 0.0), 0.0, .Box(vec3(0.5, 0.5, 0.5))))
+    bb.push(rigid_body_3d_new(2, .Dynamic, vec3(4.0, 1.0, 0.0), 1.0, .Box(vec3(0.5, 0.5, 0.5))))
+    let bj = ball_socket_joint_3d_new(0, 1, vec3(1.0, 0.0, 0.0), vec3(-1.0, 0.0, 0.0))
+    solve_ball_socket_joint_3d(mut bb, bj, FIXED_DT_F32)
+    let anchor_a = vec3_add(bb[0].position, bj.local_anchor_a)
+    let anchor_b = vec3_add(bb[1].position, bj.local_anchor_b)
+    assert p3d_vec3_dist(anchor_a, anchor_b) < 0.001
+}
+
+test "p3d raycast and spherecast queries" {
+    let bodies: Vec<RigidBody3D> = Vec.new()
+    bodies.push(rigid_body_3d_new(42, .Static, vec3(0.0, 0.0, 5.0), 0.0, .Sphere(1.0)))
+    bodies.push(rigid_body_3d_new(99, .Static, vec3(0.0, 0.0, 10.0), 0.0, .Box(vec3(2.0, 2.0, 1.0))))
+
+    match raycast_3d(bodies, vec3(0.0, 0.0, 0.0), vec3(0.0, 0.0, 1.0), 20.0) {
+        .Some(hit) => {
+            assert hit.body_id == 42
+            assert p3d_abs(hit.distance - 4.0) < 0.001
+            assert hit.normal.z < -0.99
+        }
+        .None => assert false
+    }
+
+    // Offset ray misses sphere with radius 1.0 but spherecast with radius 0.5 hits it.
+    match raycast_3d(bodies, vec3(1.2, 0.0, 0.0), vec3(0.0, 0.0, 1.0), 8.0) {
+        .Some(_h) => assert false
+        .None => {}
+    }
+
+    match spherecast_3d(bodies, vec3(1.2, 0.0, 0.0), vec3(0.0, 0.0, 1.0), 0.5, 20.0) {
+        .Some(hit) => {
+            assert hit.body_id == 42
+            assert hit.distance < 5.0
+        }
+        .None => assert false
+    }
+}
+
+test "p3d character controller gravity slope and slide" {
+    let bodies: Vec<RigidBody3D> = Vec.new()
+    bodies.push(rigid_body_3d_new(1, .Static, vec3(0.0, -0.5, 0.0), 0.0, .Box(vec3(20.0, 0.5, 20.0))))
+
+    let ctrl = character_controller_3d_new(vec3(0.0, 2.0, 0.0), 0.4, 0.6)
+    assert character_controller_3d_is_walkable_slope(ctrl, vec3(0.0, 1.0, 0.0))
+    assert character_controller_3d_is_walkable_slope(ctrl, vec3(0.5, 0.866, 0.0))
+    assert !character_controller_3d_is_walkable_slope(ctrl, vec3(0.9, 0.4, 0.0))
+
+    let step: u32 = 0
+    while (step < 60) {
+        character_controller_3d_move(mut ctrl, vec3(2.0, 0.0, 0.0), bodies, FIXED_DT_F32)
+        step += 1
+    }
+    assert ctrl.is_grounded
+    assert ctrl.position.x > 1.0
+    assert ctrl.position.y >= 0.99
+}
+
+fn p3d_run_replay_fixture() -> Vec<RigidBody3D> {
+    let bodies: Vec<RigidBody3D> = Vec.new()
+    bodies.push(rigid_body_3d_new(1, .Static, vec3(0.0, -1.0, 0.0), 0.0, .Box(vec3(10.0, 1.0, 10.0))))
+    bodies.push(rigid_body_3d_new(2, .Dynamic, vec3(0.0, 3.0, 0.0), 1.0, .Sphere(0.5)))
+    bodies.push(rigid_body_3d_new(3, .Dynamic, vec3(0.3, 5.0, 0.0), 2.0, .Sphere(0.5)))
+    let gravity = vec3(0.0, P3D_DEFAULT_GRAVITY_Y, 0.0)
+    let step: u32 = 0
+    while (step < 90) {
+        let bi: u64 = 0
+        while (bi < bodies.len()) {
+            let b = bodies[bi]
+            rigid_body_3d_step(mut b, gravity, FIXED_DT_F32)
+            bodies[bi] = b
+            bi += 1
+        }
+        let manifolds = broadphase_detect_3d(bodies)
+        solve_contacts_3d(mut bodies, manifolds, 4)
+        step += 1
+    }
+    bodies
+}
+
+test "p3d deterministic replay yields identical state" {
+    let r1 = p3d_run_replay_fixture()
+    let r2 = p3d_run_replay_fixture()
+    assert r1.len() == r2.len()
+    let i: u64 = 0
+    while (i < r1.len()) {
+        assert r1[i].position == r2[i].position
+        assert r1[i].linear_velocity == r2[i].linear_velocity
+        i += 1
+    }
+}

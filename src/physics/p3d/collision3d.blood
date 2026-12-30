@@ -1,0 +1,411 @@
+// Bone WP-3 Physics 3D — Narrowphase Contacts, Impulse Resolution & Event Diffing
+// Pure deterministic simulation (FR-PHY-005, FR-PHY-009, FR-PHY-010). ZERO I/O/Clock/RNG.
+
+/// Contact manifold between two 3D bodies. Normal points from body A toward body B.
+@derive(Copy, Eq)
+pub struct ContactManifold3D {
+    pub idx_a: u32
+    pub idx_b: u32
+    pub pair: PairKey
+    pub normal: Vec3
+    pub penetration: f32
+    pub contact_point: Vec3
+    pub is_trigger: bool
+}
+
+/// Lifecycle phase of a canonical colliding pair (FR-PHY-010).
+@derive(Copy, Eq)
+pub enum CollisionEventKind3D {
+    Enter
+    Stay
+    Exit
+}
+
+/// Event emitted when a pair enters, stays in, or exits collision.
+@derive(Copy, Eq)
+pub struct CollisionEvent3D {
+    pub pair: PairKey
+    pub kind: CollisionEventKind3D
+}
+
+/// Tracks active canonical pairs across fixed steps for deterministic event diffing.
+pub struct CollisionEventTracker3D {
+    pub prev_pairs: Vec<PairKey>
+}
+
+pub fn collision_tracker_3d_new() -> CollisionEventTracker3D {
+    CollisionEventTracker3D {
+        prev_pairs: Vec.new()
+    }
+}
+
+fn p3d_pair_in_list(list: Vec<PairKey>, target: PairKey) -> bool {
+    let i: u64 = 0
+    while (i < list.len()) {
+        if (list[i] == target) {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+/// Diffs active pairs against the previous step and emits Enter / Stay / Exit events.
+pub fn collision_tracker_3d_diff(mut tracker: CollisionEventTracker3D, raw_pairs: Vec<PairKey>) -> Vec<CollisionEvent3D> {
+    let curr: Vec<PairKey> = Vec.new()
+    let i: u64 = 0
+    while (i < raw_pairs.len()) {
+        let p = pair_key_canonical(raw_pairs[i].a, raw_pairs[i].b)
+        if (!p3d_pair_in_list(curr, p)) {
+            curr.push(p)
+        }
+        i += 1
+    }
+
+    let events: Vec<CollisionEvent3D> = Vec.new()
+    let ci: u64 = 0
+    while (ci < curr.len()) {
+        let p = curr[ci]
+        if (p3d_pair_in_list(tracker.prev_pairs, p)) {
+            events.push(CollisionEvent3D { pair: p, kind: .Stay })
+        } else {
+            events.push(CollisionEvent3D { pair: p, kind: .Enter })
+        }
+        ci += 1
+    }
+
+    let pi: u64 = 0
+    while (pi < tracker.prev_pairs.len()) {
+        let p = tracker.prev_pairs[pi]
+        if (!p3d_pair_in_list(curr, p)) {
+            events.push(CollisionEvent3D { pair: p, kind: .Exit })
+        }
+        pi += 1
+    }
+
+    tracker.prev_pairs = curr
+    events
+}
+
+/// Sphere-sphere narrowphase contact detection.
+pub fn collide_sphere_sphere_3d(
+    a: RigidBody3D,
+    b: RigidBody3D,
+    r_a: f32,
+    r_b: f32,
+    idx_a: u32,
+    idx_b: u32
+) -> Option<ContactManifold3D> {
+    let delta = vec3_sub(b.position, a.position)
+    let dist_sq = vec3_len_sq(delta)
+    let r_sum = r_a + r_b
+    if (dist_sq >= r_sum * r_sum) {
+        return .None
+    }
+    let dist = p3d_sqrt(dist_sq)
+    let normal = if (dist > P3D_EPSILON) {
+        vec3_scale(delta, 1.0 / dist)
+    } else {
+        vec3(0.0, 1.0, 0.0)
+    }
+    let penetration = r_sum - dist
+    let contact = vec3_add(a.position, vec3_scale(normal, r_a - penetration * 0.5))
+    .Some(ContactManifold3D {
+        idx_a: idx_a
+        idx_b: idx_b
+        pair: pair_key_canonical(a.id, b.id)
+        normal: normal
+        penetration: penetration
+        contact_point: contact
+        is_trigger: a.is_trigger || b.is_trigger
+    })
+}
+
+/// Sphere-AABB narrowphase contact detection.
+pub fn collide_sphere_box_3d(
+    sphere_body: RigidBody3D,
+    box_body: RigidBody3D,
+    radius: f32,
+    half_ext: Vec3,
+    idx_s: u32,
+    idx_b: u32,
+    flip_order: bool
+) -> Option<ContactManifold3D> {
+    let rel = vec3_sub(sphere_body.position, box_body.position)
+    let closest_local = vec3(
+        p3d_clamp(rel.x, -half_ext.x, half_ext.x)
+        p3d_clamp(rel.y, -half_ext.y, half_ext.y)
+        p3d_clamp(rel.z, -half_ext.z, half_ext.z)
+    )
+    let diff = vec3_sub(rel, closest_local)
+    let dist_sq = vec3_len_sq(diff)
+    if (dist_sq >= radius * radius) {
+        return .None
+    }
+
+    let normal_from_box: Vec3 = vec3(0.0, 1.0, 0.0)
+    let penetration: f32 = 0.0
+    if (dist_sq > P3D_EPSILON * P3D_EPSILON) {
+        let dist = p3d_sqrt(dist_sq)
+        normal_from_box = vec3_scale(diff, 1.0 / dist)
+        penetration = radius - dist
+    } else {
+        // Sphere center is inside box; push out along minimum penetration axis.
+        let dx = half_ext.x - p3d_abs(rel.x)
+        let dy = half_ext.y - p3d_abs(rel.y)
+        let dz = half_ext.z - p3d_abs(rel.z)
+        if (dx <= dy && dx <= dz) {
+            normal_from_box = if (rel.x >= 0.0) { vec3(1.0, 0.0, 0.0) } else { vec3(-1.0, 0.0, 0.0) }
+            penetration = dx + radius
+        } else if (dy <= dz) {
+            normal_from_box = if (rel.y >= 0.0) { vec3(0.0, 1.0, 0.0) } else { vec3(0.0, -1.0, 0.0) }
+            penetration = dy + radius
+        } else {
+            normal_from_box = if (rel.z >= 0.0) { vec3(0.0, 0.0, 1.0) } else { vec3(0.0, 0.0, -1.0) }
+            penetration = dz + radius
+        }
+    }
+
+    let contact = vec3_add(box_body.position, closest_local)
+    let pair = pair_key_canonical(sphere_body.id, box_body.id)
+    let is_trig = sphere_body.is_trigger || box_body.is_trigger
+    if (flip_order) {
+        // Caller wants A=box, B=sphere so normal points from box to sphere.
+        .Some(ContactManifold3D {
+            idx_a: idx_b
+            idx_b: idx_s
+            pair: pair
+            normal: normal_from_box
+            penetration: penetration
+            contact_point: contact
+            is_trigger: is_trig
+        })
+    } else {
+        // Caller wants A=sphere, B=box so normal points from sphere to box.
+        .Some(ContactManifold3D {
+            idx_a: idx_s
+            idx_b: idx_b
+            pair: pair
+            normal: p3d_vec3_neg(normal_from_box)
+            penetration: penetration
+            contact_point: contact
+            is_trigger: is_trig
+        })
+    }
+}
+
+/// Box-box (AABB) narrowphase contact detection.
+pub fn collide_box_box_3d(
+    a: RigidBody3D,
+    b: RigidBody3D,
+    ext_a: Vec3,
+    ext_b: Vec3,
+    idx_a: u32,
+    idx_b: u32
+) -> Option<ContactManifold3D> {
+    let delta = vec3_sub(b.position, a.position)
+    let overlap_x = (ext_a.x + ext_b.x) - p3d_abs(delta.x)
+    if (overlap_x <= 0.0) {
+        return .None
+    }
+    let overlap_y = (ext_a.y + ext_b.y) - p3d_abs(delta.y)
+    if (overlap_y <= 0.0) {
+        return .None
+    }
+    let overlap_z = (ext_a.z + ext_b.z) - p3d_abs(delta.z)
+    if (overlap_z <= 0.0) {
+        return .None
+    }
+
+    let normal: Vec3 = vec3(0.0, 1.0, 0.0)
+    let penetration: f32 = overlap_y
+    if (overlap_x <= overlap_y && overlap_x <= overlap_z) {
+        normal = if (delta.x >= 0.0) { vec3(1.0, 0.0, 0.0) } else { vec3(-1.0, 0.0, 0.0) }
+        penetration = overlap_x
+    } else if (overlap_y <= overlap_z) {
+        normal = if (delta.y >= 0.0) { vec3(0.0, 1.0, 0.0) } else { vec3(0.0, -1.0, 0.0) }
+        penetration = overlap_y
+    } else {
+        normal = if (delta.z >= 0.0) { vec3(0.0, 0.0, 1.0) } else { vec3(0.0, 0.0, -1.0) }
+        penetration = overlap_z
+    }
+
+    let contact = vec3_scale(vec3_add(a.position, b.position), 0.5)
+    .Some(ContactManifold3D {
+        idx_a: idx_a
+        idx_b: idx_b
+        pair: pair_key_canonical(a.id, b.id)
+        normal: normal
+        penetration: penetration
+        contact_point: contact
+        is_trigger: a.is_trigger || b.is_trigger
+    })
+}
+
+/// Dispatches narrowphase contact detection for any pair of Shape3D bodies.
+pub fn detect_contact_3d(a: RigidBody3D, b: RigidBody3D, idx_a: u32, idx_b: u32) -> Option<ContactManifold3D> {
+    match a.shape {
+        .Sphere(ra) => match b.shape {
+            .Sphere(rb) => collide_sphere_sphere_3d(a, b, ra, rb, idx_a, idx_b)
+            .Box(eb) => collide_sphere_box_3d(a, b, ra, eb, idx_a, idx_b, false)
+            .Capsule(rb, hhb) => {
+                // Closest point on B's capsule segment to A's center.
+                let cy = p3d_clamp(a.position.y, b.position.y - hhb, b.position.y + hhb)
+                let cap_b = rigid_body_3d_new(b.id, b.body_type, vec3(b.position.x, cy, b.position.z), b.mass, .Sphere(rb))
+                collide_sphere_sphere_3d(a, cap_b, ra, rb, idx_a, idx_b)
+            }
+        }
+        .Box(ea) => match b.shape {
+            .Sphere(rb) => collide_sphere_box_3d(b, a, rb, ea, idx_b, idx_a, true)
+            .Box(eb) => collide_box_box_3d(a, b, ea, eb, idx_a, idx_b)
+            .Capsule(rb, hhb) => {
+                let cy = p3d_clamp(a.position.y, b.position.y - hhb, b.position.y + hhb)
+                let cap_b = rigid_body_3d_new(b.id, b.body_type, vec3(b.position.x, cy, b.position.z), b.mass, .Sphere(rb))
+                collide_sphere_box_3d(cap_b, a, rb, ea, idx_b, idx_a, true)
+            }
+        }
+        .Capsule(ra, hha) => match b.shape {
+            .Sphere(rb) => {
+                let cy = p3d_clamp(b.position.y, a.position.y - hha, a.position.y + hha)
+                let cap_a = rigid_body_3d_new(a.id, a.body_type, vec3(a.position.x, cy, a.position.z), a.mass, .Sphere(ra))
+                collide_sphere_sphere_3d(cap_a, b, ra, rb, idx_a, idx_b)
+            }
+            .Box(eb) => {
+                let cy = p3d_clamp(b.position.y, a.position.y - hha, a.position.y + hha)
+                let cap_a = rigid_body_3d_new(a.id, a.body_type, vec3(a.position.x, cy, a.position.z), a.mass, .Sphere(ra))
+                collide_sphere_box_3d(cap_a, b, ra, eb, idx_a, idx_b, false)
+            }
+            .Capsule(rb, hhb) => {
+                let cy_a = p3d_clamp(b.position.y, a.position.y - hha, a.position.y + hha)
+                let cy_b = p3d_clamp(cy_a, b.position.y - hhb, b.position.y + hhb)
+                let cap_a = rigid_body_3d_new(a.id, a.body_type, vec3(a.position.x, cy_a, a.position.z), a.mass, .Sphere(ra))
+                let cap_b = rigid_body_3d_new(b.id, b.body_type, vec3(b.position.x, cy_b, b.position.z), b.mass, .Sphere(rb))
+                collide_sphere_sphere_3d(cap_a, cap_b, ra, rb, idx_a, idx_b)
+            }
+        }
+    }
+}
+
+/// Runs AABB broadphase + narrowphase contact generation across all body pairs.
+pub fn broadphase_detect_3d(bodies: Vec<RigidBody3D>) -> Vec<ContactManifold3D> {
+    let manifolds: Vec<ContactManifold3D> = Vec.new()
+    let n = bodies.len()
+    let i: u64 = 0
+    while (i < n) {
+        let j = i + 1
+        while (j < n) {
+            let a = bodies[i]
+            let b = bodies[j]
+            let skip = a.inv_mass == 0.0 && b.inv_mass == 0.0
+            if (!skip && aabb3d_overlaps(rigid_body_3d_aabb(a), rigid_body_3d_aabb(b))) {
+                match detect_contact_3d(a, b, i.to_u32(), j.to_u32()) {
+                    .Some(m) => manifolds.push(m)
+                    .None => {}
+                }
+            }
+            j += 1
+        }
+        i += 1
+    }
+    manifolds
+}
+
+/// Sequential impulse resolution (normal restitution + Coulomb tangent friction).
+pub fn resolve_contact_3d(mut a: RigidBody3D, mut b: RigidBody3D, m: ContactManifold3D) {
+    if (m.is_trigger) {
+        return
+    }
+    let inv_mass_sum = a.inv_mass + b.inv_mass
+    if (inv_mass_sum <= P3D_EPSILON) {
+        return
+    }
+
+    let rv = vec3_sub(b.linear_velocity, a.linear_velocity)
+    let vel_along_normal = vec3_dot(rv, m.normal)
+    if (vel_along_normal > 0.0) {
+        return
+    }
+
+    let e = p3d_min(a.restitution, b.restitution)
+    let j = -(1.0 + e) * vel_along_normal / inv_mass_sum
+    let impulse = vec3_scale(m.normal, j)
+
+    if (a.inv_mass > 0.0) {
+        a.linear_velocity = vec3_sub(a.linear_velocity, vec3_scale(impulse, a.inv_mass))
+    }
+    if (b.inv_mass > 0.0) {
+        b.linear_velocity = vec3_add(b.linear_velocity, vec3_scale(impulse, b.inv_mass))
+    }
+
+    // Coulomb friction impulse along tangent vector.
+    let rv2 = vec3_sub(b.linear_velocity, a.linear_velocity)
+    let tangent_raw = vec3_sub(rv2, vec3_scale(m.normal, vec3_dot(rv2, m.normal)))
+    let t_len = p3d_vec3_len(tangent_raw)
+    if (t_len > P3D_EPSILON) {
+        let tangent = vec3_scale(tangent_raw, 1.0 / t_len)
+        let jt = -vec3_dot(rv2, tangent) / inv_mass_sum
+        let mu = p3d_sqrt(a.friction * b.friction)
+        let friction_mag = p3d_clamp(jt, -j * mu, j * mu)
+        let f_impulse = vec3_scale(tangent, friction_mag)
+        if (a.inv_mass > 0.0) {
+            a.linear_velocity = vec3_sub(a.linear_velocity, vec3_scale(f_impulse, a.inv_mass))
+        }
+        if (b.inv_mass > 0.0) {
+            b.linear_velocity = vec3_add(b.linear_velocity, vec3_scale(f_impulse, b.inv_mass))
+        }
+    }
+}
+
+/// Baumgarte-style positional correction to prevent sinking overlap.
+pub fn positional_correction_3d(
+    mut a: RigidBody3D,
+    mut b: RigidBody3D,
+    m: ContactManifold3D,
+    percent: f32,
+    slop: f32
+) {
+    if (m.is_trigger) {
+        return
+    }
+    let inv_mass_sum = a.inv_mass + b.inv_mass
+    if (inv_mass_sum <= P3D_EPSILON) {
+        return
+    }
+    let corr_mag = p3d_max(m.penetration - slop, 0.0) / inv_mass_sum * percent
+    let correction = vec3_scale(m.normal, corr_mag)
+    if (a.inv_mass > 0.0) {
+        a.position = vec3_sub(a.position, vec3_scale(correction, a.inv_mass))
+    }
+    if (b.inv_mass > 0.0) {
+        b.position = vec3_add(b.position, vec3_scale(correction, b.inv_mass))
+    }
+}
+
+/// Solves all contact manifolds for a given number of sequential impulse iterations.
+pub fn solve_contacts_3d(mut bodies: Vec<RigidBody3D>, manifolds: Vec<ContactManifold3D>, iterations: u32) {
+    let it: u32 = 0
+    while (it < iterations) {
+        let mi: u64 = 0
+        while (mi < manifolds.len()) {
+            let m = manifolds[mi]
+            let a = bodies[m.idx_a.to_u64()]
+            let b = bodies[m.idx_b.to_u64()]
+            resolve_contact_3d(mut a, mut b, m)
+            bodies[m.idx_a.to_u64()] = a
+            bodies[m.idx_b.to_u64()] = b
+            mi += 1
+        }
+        it += 1
+    }
+
+    let pi: u64 = 0
+    while (pi < manifolds.len()) {
+        let m = manifolds[pi]
+        let a = bodies[m.idx_a.to_u64()]
+        let b = bodies[m.idx_b.to_u64()]
+        positional_correction_3d(mut a, mut b, m, 0.4, 0.005)
+        bodies[m.idx_a.to_u64()] = a
+        bodies[m.idx_b.to_u64()] = b
+        pi += 1
+    }
+}
