@@ -47,3 +47,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **WP-23** (`feat/w5-engine-loop`): Added unified `EngineRuntime` 7-phase deterministic frame loop (`SYNC -> INPUT -> PHYSICS -> AUDIO -> RENDER/SKIP`) unifying `TimeState`, `SceneManager`, `CommandBuffer`, `InputState`, `AudioMixer`, and `FrameStats` (`ADR-001 §5`).
 - **WP-24** (`feat/w5-release-docs`): Added tag-driven `.github/workflows/release.yml` (`v*`, least-privilege `contents: read`/`write`, `SHA256SUMS.txt`, Linux sample binaries) and updated `docs/architecture/IMPLEMENTATION-STATUS.md`.
 - Verification: `blood check` ok, **137/137** tests passed, `blood lint` 0 errors / 0 warnings, `pong2d.main` and `arena3d.main` exit `0`.
+
+### Wave 6 — Broadphase Sweep-and-Prune, Wavefront MTL Parser & E2E Integration (`WP-26..WP-28`)
+- **WP-26** (`feat/w6-bvh-broadphase`): Added exact deterministic 2D/3D sweep-and-prune broadphase (`bp_aabb2d_pairs`, `bp_aabb3d_pairs`) and sorted region queries (`bp_query_aabb2d`, `bp_query_aabb3d`) verified permutation-invariant (`FR-PHY-002/005/009`).
+- **WP-27** (`feat/w6-mtl-parser`): Added Wavefront `.mtl` material library parser (`newmtl`, `Ka`, `Kd`, `d`, `Tr`, `map_Kd`) with lookup helper and typed error rejection (`FR-AST-002`, `FR-AST-008`).
+- **WP-28** (`feat/w6-engine-integration`): Added 4 cross-subsystem E2E integration tests (`OBJ -> sw3d -> PPM P6`, `EngineRuntime -> Scene -> JSON -> BNSC -> JSON -> SceneData`, `EngineRuntime -> Input -> AudioMixer -> RecordingAudioOutput`, and 60-frame bit-identical deterministic dual-run replay).
+- Verification: `blood check` ok, **154/154** tests passed, `blood lint` 0 errors / 0 warnings, `pong2d.main` and `arena3d.main` exit `0`.
