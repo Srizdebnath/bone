@@ -1,0 +1,110 @@
+// Bone Assets — Uncompressed 24/32-bit TGA Image Importer (FR-AST-001, FR-AST-007, FR-AST-008)
+// Decodes uncompressed true-color TGA (image_type == 2, pixel_depth == 24 or 32)
+// into backend-agnostic RGBA8 TextureData in top-to-bottom, left-to-right order.
+
+pub const TGA_HEADER_SIZE: u64 = 18
+pub const TGA_IMAGE_TYPE_TRUE_COLOR: u8 = 2
+pub const TGA_DESCRIPTOR_ORIGIN_RIGHT: u8 = 16
+pub const TGA_DESCRIPTOR_ORIGIN_TOP: u8 = 32
+
+/// Decoded TGA header fields.
+@derive(Copy, Eq)
+pub struct TgaHeader {
+    pub id_length: u8
+    pub color_map_type: u8
+    pub image_type: u8
+    pub width: u16
+    pub height: u16
+    pub pixel_depth: u8
+    pub descriptor: u8
+}
+
+/// Reads an unsigned 16-bit integer in little-endian order at offset.
+@overflow(wrap)
+pub fn tga_read_u16_le(data: Vec<u8>, offset: u64) -> Result<u16, BoneError> {
+    if (offset + 2 > data.len()) {
+        return .Err(bone_error_at(.AssetImportFailed, "tga", "truncated u16 in TGA header", offset))
+    }
+    let b0: u16 = data[offset].to_u16()
+    let b1: u16 = data[offset + 1].to_u16()
+    .Ok(b0 | (b1 << 8))
+}
+
+/// Parses and validates an 18-byte TGA header.
+pub fn tga_decode_header(data: Vec<u8>) -> Result<TgaHeader, BoneError> {
+    if (data.len() < TGA_HEADER_SIZE) {
+        return .Err(bone_error_at(.AssetImportFailed, "tga", "truncated TGA header", data.len()))
+    }
+    let id_length: u8 = data[0]
+    let color_map_type: u8 = data[1]
+    let image_type: u8 = data[2]
+    if (color_map_type != 0) {
+        return .Err(bone_error_at(.UnsupportedFormat, "tga", "color-mapped TGA is not supported", 1))
+    }
+    if (image_type != TGA_IMAGE_TYPE_TRUE_COLOR) {
+        return .Err(bone_error_at(.UnsupportedFormat, "tga", "only uncompressed true-color TGA (type 2) is supported", 2))
+    }
+    let width: u16 = match (tga_read_u16_le(data, 12)) {
+        .Ok(v) => v
+        .Err(e) => { return .Err(e) }
+    }
+    let height: u16 = match (tga_read_u16_le(data, 14)) {
+        .Ok(v) => v
+        .Err(e) => { return .Err(e) }
+    }
+    if (width == 0 || height == 0) {
+        return .Err(bone_error_at(.AssetImportFailed, "tga", "TGA image dimensions must be non-zero", 12))
+    }
+    let pixel_depth: u8 = data[16]
+    if (pixel_depth != 24 && pixel_depth != 32) {
+        return .Err(bone_error_at(.UnsupportedFormat, "tga", "only 24-bit and 32-bit TGA pixel depths are supported", 16))
+    }
+    let descriptor: u8 = data[17]
+    .Ok(TgaHeader {
+        id_length: id_length
+        color_map_type: color_map_type
+        image_type: image_type
+        width: width
+        height: height
+        pixel_depth: pixel_depth
+        descriptor: descriptor
+    })
+}
+
+/// Decodes an uncompressed 24-bit or 32-bit TGA byte buffer into RGBA8 TextureData.
+/// Never panics; returns typed BoneError on truncated or unsupported inputs.
+pub fn tga_decode(data: Vec<u8>) -> Result<TextureData, BoneError> {
+    let header: TgaHeader = match (tga_decode_header(data)) {
+        .Ok(h) => h
+        .Err(e) => { return .Err(e) }
+    }
+    let bpp: u64 = (header.pixel_depth / 8).to_u64()
+    let w: u64 = header.width.to_u64()
+    let h: u64 = header.height.to_u64()
+    let pixel_offset: u64 = TGA_HEADER_SIZE + header.id_length.to_u64()
+    let pixel_count: u64 = w * h
+    let expected_bytes: u64 = pixel_count * bpp
+    if (data.len() < pixel_offset || data.len() - pixel_offset < expected_bytes) {
+        return .Err(bone_error_at(.AssetImportFailed, "tga", "truncated TGA pixel data", data.len()))
+    }
+    let origin_top: bool = (header.descriptor & TGA_DESCRIPTOR_ORIGIN_TOP) != 0
+    let origin_right: bool = (header.descriptor & TGA_DESCRIPTOR_ORIGIN_RIGHT) != 0
+    let out: TextureData = texture_data_empty(header.width.to_u32(), header.height.to_u32())
+    for y in 0..h {
+        let src_y: u64 = if (origin_top) { y } else { h - 1 - y }
+        for x in 0..w {
+            let src_x: u64 = if (origin_right) { w - 1 - x } else { x }
+            let src_idx: u64 = pixel_offset + (src_y * w + src_x) * bpp
+            let dst_idx: u64 = (y * w + x) * 4
+            let b: u8 = data[src_idx]
+            let g: u8 = data[src_idx + 1]
+            let r: u8 = data[src_idx + 2]
+            let a: u8 = if (bpp == 4) { data[src_idx + 3] } else { 255 }
+            out.pixels[dst_idx] = r
+            out.pixels[dst_idx + 1] = g
+            out.pixels[dst_idx + 2] = b
+            out.pixels[dst_idx + 3] = a
+        }
+    }
+    .Ok(out)
+}

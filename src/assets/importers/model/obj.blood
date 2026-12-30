@@ -1,0 +1,414 @@
+// Bone Assets — Wavefront OBJ Mesh Importer (FR-AST-002, FR-AST-007, FR-AST-008)
+// Supports v (position), vt (texcoord), vn (normal), and f (triangles & fan-triangulated polygons).
+// Produces backend-agnostic MeshData containing Vertex3D vertices and u32 triangle indices.
+
+/// Temporary 3D vector used while parsing OBJ attribute tables.
+@derive(Copy, Eq)
+pub struct ObjVec3 {
+    pub x: f32
+    pub y: f32
+    pub z: f32
+}
+
+/// Temporary 2D texture coordinate used while parsing OBJ attribute tables.
+@derive(Copy, Eq)
+pub struct ObjVec2 {
+    pub u: f32
+    pub v: f32
+}
+
+/// Parsed vertex index tuple from a single OBJ face corner.
+@derive(Copy, Eq)
+pub struct ObjFaceCorner {
+    pub has_v: bool
+    pub v: i64
+    pub has_vt: bool
+    pub vt: i64
+    pub has_vn: bool
+    pub vn: i64
+}
+
+/// Returns true if byte is ASCII horizontal whitespace (space or tab).
+pub fn obj_is_hspace(b: u8) -> bool {
+    b == 32 || b == 9
+}
+
+/// Returns true if byte is an ASCII digit '0'..'9'.
+pub fn obj_is_digit(b: u8) -> bool {
+    b >= 48 && b <= 57
+}
+
+/// Advances pos past spaces and tabs within [pos, end).
+pub fn obj_skip_hspace(data: Vec<u8>, start: u64, end: u64) -> u64 {
+    let i: u64 = start
+    while (i < end && obj_is_hspace(data[i])) {
+        i = i + 1
+    }
+    i
+}
+
+/// Reads the next whitespace-delimited token range (start, next_end) inside [pos, line_end).
+pub fn obj_next_token_end(data: Vec<u8>, start: u64, line_end: u64) -> u64 {
+    let i: u64 = start
+    while (i < line_end && !obj_is_hspace(data[i])) {
+        i = i + 1
+    }
+    i
+}
+
+/// Returns true if token [start, end) matches the single ASCII byte c.
+pub fn obj_tok_is_1(data: Vec<u8>, start: u64, end: u64, c0: u8) -> bool {
+    end - start == 1 && data[start] == c0
+}
+
+/// Returns true if token [start, end) matches two ASCII bytes (c0, c1).
+pub fn obj_tok_is_2(data: Vec<u8>, start: u64, end: u64, c0: u8, c1: u8) -> bool {
+    end - start == 2 && data[start] == c0 && data[start + 1] == c1
+}
+
+/// Parses an ASCII floating-point number in [start, end).
+pub fn obj_parse_f32(data: Vec<u8>, start: u64, end: u64) -> Result<f32, BoneError> {
+    if (start >= end) {
+        return .Err(bone_error_at(.AssetImportFailed, "obj", "empty float token", start))
+    }
+    let i: u64 = start
+    let neg: bool = false
+    if (data[i] == 45) {
+        neg = true
+        i = i + 1
+    } else if (data[i] == 43) {
+        i = i + 1
+    }
+    if (i >= end) {
+        return .Err(bone_error_at(.AssetImportFailed, "obj", "invalid float token", start))
+    }
+    let val: f64 = 0.0
+    let has_digits: bool = false
+    while (i < end && obj_is_digit(data[i])) {
+        let d: f64 = (data[i] - 48).to_u64().to_f64()
+        val = val * 10.0 + d
+        has_digits = true
+        i = i + 1
+    }
+    if (i < end && data[i] == 46) {
+        i = i + 1
+        let scale: f64 = 0.1
+        while (i < end && obj_is_digit(data[i])) {
+            let d: f64 = (data[i] - 48).to_u64().to_f64()
+            val = val + d * scale
+            scale = scale * 0.1
+            has_digits = true
+            i = i + 1
+        }
+    }
+    if (!has_digits) {
+        return .Err(bone_error_at(.AssetImportFailed, "obj", "malformed float digits", start))
+    }
+    if (i < end && (data[i] == 101 || data[i] == 69)) {
+        i = i + 1
+        let exp_neg: bool = false
+        if (i < end && data[i] == 45) {
+            exp_neg = true
+            i = i + 1
+        } else if (i < end && data[i] == 43) {
+            i = i + 1
+        }
+        let exp: i64 = 0
+        let has_exp: bool = false
+        while (i < end && obj_is_digit(data[i])) {
+            let d: i64 = (data[i] - 48).to_u64().to_i64()
+            exp = exp * 10 + d
+            has_exp = true
+            i = i + 1
+        }
+        if (!has_exp) {
+            return .Err(bone_error_at(.AssetImportFailed, "obj", "malformed float exponent", start))
+        }
+        let steps: i64 = if (exp > 38) { 38 } else { exp }
+        let s: i64 = 0
+        while (s < steps) {
+            if (exp_neg) {
+                val = val * 0.1
+            } else {
+                val = val * 10.0
+            }
+            s = s + 1
+        }
+    }
+    if (i != end) {
+        return .Err(bone_error_at(.AssetImportFailed, "obj", "unexpected trailing character in float", i))
+    }
+    let signed_val: f64 = if (neg) { 0.0 - val } else { val }
+    .Ok(signed_val.to_f32())
+}
+
+/// Parses a signed base-10 integer in [start, end).
+pub fn obj_parse_i64(data: Vec<u8>, start: u64, end: u64) -> Result<i64, BoneError> {
+    if (start >= end) {
+        return .Err(bone_error_at(.AssetImportFailed, "obj", "empty integer token", start))
+    }
+    let i: u64 = start
+    let neg: bool = false
+    if (data[i] == 45) {
+        neg = true
+        i = i + 1
+    } else if (data[i] == 43) {
+        i = i + 1
+    }
+    if (i >= end) {
+        return .Err(bone_error_at(.AssetImportFailed, "obj", "invalid integer token", start))
+    }
+    let val: i64 = 0
+    while (i < end) {
+        if (!obj_is_digit(data[i])) {
+            return .Err(bone_error_at(.AssetImportFailed, "obj", "non-digit character in face index", i))
+        }
+        val = val * 10 + (data[i] - 48).to_u64().to_i64()
+        i = i + 1
+    }
+    if (neg) {
+        .Ok(0 - val)
+    } else {
+        .Ok(val)
+    }
+}
+
+/// Parses a single OBJ face corner token (v, v/vt, v//vn, or v/vt/vn).
+pub fn obj_parse_face_corner(data: Vec<u8>, start: u64, end: u64) -> Result<ObjFaceCorner, BoneError> {
+    let slash1: u64 = end
+    let slash2: u64 = end
+    let slash_count: u64 = 0
+    for i in start..end {
+        if (data[i] == 47) {
+            if (slash_count == 0) {
+                slash1 = i
+            } else if (slash_count == 1) {
+                slash2 = i
+            } else {
+                return .Err(bone_error_at(.AssetImportFailed, "obj", "too many slashes in face corner", i))
+            }
+            slash_count = slash_count + 1
+        }
+    }
+    let v_end: u64 = if (slash_count >= 1) { slash1 } else { end }
+    let v_idx: i64 = match (obj_parse_i64(data, start, v_end)) {
+        .Ok(v) => v
+        .Err(e) => { return .Err(e) }
+    }
+    let has_vt: bool = false
+    let vt_idx: i64 = 0
+    let has_vn: bool = false
+    let vn_idx: i64 = 0
+    if (slash_count >= 1) {
+        let vt_start: u64 = slash1 + 1
+        let vt_end: u64 = if (slash_count == 2) { slash2 } else { end }
+        if (vt_start < vt_end) {
+            vt_idx = match (obj_parse_i64(data, vt_start, vt_end)) {
+                .Ok(v) => v
+                .Err(e) => { return .Err(e) }
+            }
+            has_vt = true
+        }
+    }
+    if (slash_count == 2) {
+        let vn_start: u64 = slash2 + 1
+        if (vn_start < end) {
+            vn_idx = match (obj_parse_i64(data, vn_start, end)) {
+                .Ok(v) => v
+                .Err(e) => { return .Err(e) }
+            }
+            has_vn = true
+        }
+    }
+    .Ok(ObjFaceCorner {
+        has_v: true
+        v: v_idx
+        has_vt: has_vt
+        vt: vt_idx
+        has_vn: has_vn
+        vn: vn_idx
+    })
+}
+
+/// Resolves a 1-based positive or negative OBJ index against table length.
+pub fn obj_resolve_index(raw: i64, table_len: u64, offset: u64) -> Result<u64, BoneError> {
+    if (raw == 0) {
+        return .Err(bone_error_at(.AssetImportFailed, "obj", "OBJ index cannot be zero", offset))
+    }
+    let resolved: i64 = if (raw > 0) {
+        raw - 1
+    } else {
+        table_len.to_i64() + raw
+    }
+    if (resolved < 0 || resolved.to_u64() >= table_len) {
+        return .Err(bone_error_at(.AssetImportFailed, "obj", "OBJ index out of bounds", offset))
+    }
+    .Ok(resolved.to_u64())
+}
+
+/// Converts a UTF-8 string into a byte Vec for uniform OBJ parsing.
+pub fn obj_str_to_bytes(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let n: u64 = text.len()
+    for i in 0..n {
+        out.push(text.byte(i))
+    }
+    out
+}
+
+/// Parses Wavefront OBJ bytes into backend-agnostic MeshData.
+/// Handles v, vt, vn, and f (with fan triangulation for quads/ngons).
+/// Never panics; returns typed BoneError on malformed syntax or invalid indices.
+pub fn obj_parse_bytes(data: Vec<u8>) -> Result<MeshData, BoneError> {
+    let positions: Vec<ObjVec3> = []
+    let normals: Vec<ObjVec3> = []
+    let texcoords: Vec<ObjVec2> = []
+    let mesh: MeshData = mesh_data_empty()
+    let n: u64 = data.len()
+    let pos: u64 = 0
+    while (pos < n) {
+        let line_end: u64 = pos
+        while (line_end < n && data[line_end] != 10) {
+            line_end = line_end + 1
+        }
+        let eff_end: u64 = line_end
+        if (eff_end > pos && data[eff_end - 1] == 13) {
+            eff_end = eff_end - 1
+        }
+        let cur: u64 = obj_skip_hspace(data, pos, eff_end)
+        if (cur < eff_end && data[cur] != 35) {
+            let cmd_end: u64 = obj_next_token_end(data, cur, eff_end)
+            if (obj_tok_is_1(data, cur, cmd_end, 118)) {
+                // "v x y z"
+                let t1s: u64 = obj_skip_hspace(data, cmd_end, eff_end)
+                let t1e: u64 = obj_next_token_end(data, t1s, eff_end)
+                let t2s: u64 = obj_skip_hspace(data, t1e, eff_end)
+                let t2e: u64 = obj_next_token_end(data, t2s, eff_end)
+                let t3s: u64 = obj_skip_hspace(data, t2e, eff_end)
+                let t3e: u64 = obj_next_token_end(data, t3s, eff_end)
+                let x: f32 = match (obj_parse_f32(data, t1s, t1e)) {
+                    .Ok(v) => v
+                    .Err(e) => { return .Err(e) }
+                }
+                let y: f32 = match (obj_parse_f32(data, t2s, t2e)) {
+                    .Ok(v) => v
+                    .Err(e) => { return .Err(e) }
+                }
+                let z: f32 = match (obj_parse_f32(data, t3s, t3e)) {
+                    .Ok(v) => v
+                    .Err(e) => { return .Err(e) }
+                }
+                positions.push(ObjVec3 { x: x, y: y, z: z })
+            } else if (obj_tok_is_2(data, cur, cmd_end, 118, 110)) {
+                // "vn x y z"
+                let t1s: u64 = obj_skip_hspace(data, cmd_end, eff_end)
+                let t1e: u64 = obj_next_token_end(data, t1s, eff_end)
+                let t2s: u64 = obj_skip_hspace(data, t1e, eff_end)
+                let t2e: u64 = obj_next_token_end(data, t2s, eff_end)
+                let t3s: u64 = obj_skip_hspace(data, t2e, eff_end)
+                let t3e: u64 = obj_next_token_end(data, t3s, eff_end)
+                let x: f32 = match (obj_parse_f32(data, t1s, t1e)) {
+                    .Ok(v) => v
+                    .Err(e) => { return .Err(e) }
+                }
+                let y: f32 = match (obj_parse_f32(data, t2s, t2e)) {
+                    .Ok(v) => v
+                    .Err(e) => { return .Err(e) }
+                }
+                let z: f32 = match (obj_parse_f32(data, t3s, t3e)) {
+                    .Ok(v) => v
+                    .Err(e) => { return .Err(e) }
+                }
+                normals.push(ObjVec3 { x: x, y: y, z: z })
+            } else if (obj_tok_is_2(data, cur, cmd_end, 118, 116)) {
+                // "vt u v"
+                let t1s: u64 = obj_skip_hspace(data, cmd_end, eff_end)
+                let t1e: u64 = obj_next_token_end(data, t1s, eff_end)
+                let t2s: u64 = obj_skip_hspace(data, t1e, eff_end)
+                let t2e: u64 = obj_next_token_end(data, t2s, eff_end)
+                let u: f32 = match (obj_parse_f32(data, t1s, t1e)) {
+                    .Ok(v) => v
+                    .Err(e) => { return .Err(e) }
+                }
+                let v: f32 = if (t2s < t2e) {
+                    match (obj_parse_f32(data, t2s, t2e)) {
+                        .Ok(val) => val
+                        .Err(e) => { return .Err(e) }
+                    }
+                } else {
+                    0.0
+                }
+                texcoords.push(ObjVec2 { u: u, v: v })
+            } else if (obj_tok_is_1(data, cur, cmd_end, 102)) {
+                // "f c1 c2 c3 [c4 ...]"
+                let face_vert_indices: Vec<u32> = []
+                let fcur: u64 = obj_skip_hspace(data, cmd_end, eff_end)
+                while (fcur < eff_end && data[fcur] != 35) {
+                    let fend: u64 = obj_next_token_end(data, fcur, eff_end)
+                    let corner: ObjFaceCorner = match (obj_parse_face_corner(data, fcur, fend)) {
+                        .Ok(c) => c
+                        .Err(e) => { return .Err(e) }
+                    }
+                    let pi: u64 = match (obj_resolve_index(corner.v, positions.len(), fcur)) {
+                        .Ok(idx) => idx
+                        .Err(e) => { return .Err(e) }
+                    }
+                    let p: ObjVec3 = positions[pi]
+                    let nx: f32 = 0.0
+                    let ny: f32 = 0.0
+                    let nz: f32 = 0.0
+                    if (corner.has_vn) {
+                        let ni: u64 = match (obj_resolve_index(corner.vn, normals.len(), fcur)) {
+                            .Ok(idx) => idx
+                            .Err(e) => { return .Err(e) }
+                        }
+                        let norm: ObjVec3 = normals[ni]
+                        nx = norm.x
+                        ny = norm.y
+                        nz = norm.z
+                    }
+                    let tu: f32 = 0.0
+                    let tv: f32 = 0.0
+                    if (corner.has_vt) {
+                        let ti: u64 = match (obj_resolve_index(corner.vt, texcoords.len(), fcur)) {
+                            .Ok(idx) => idx
+                            .Err(e) => { return .Err(e) }
+                        }
+                        let uv: ObjVec2 = texcoords[ti]
+                        tu = uv.u
+                        tv = uv.v
+                    }
+                    let vidx: u32 = mesh.vertices.len().to_u32()
+                    mesh.vertices.push(Vertex3D {
+                        px: p.x
+                        py: p.y
+                        pz: p.z
+                        nx: nx
+                        ny: ny
+                        nz: nz
+                        u: tu
+                        v: tv
+                    })
+                    face_vert_indices.push(vidx)
+                    fcur = obj_skip_hspace(data, fend, eff_end)
+                }
+                if (face_vert_indices.len() < 3) {
+                    return .Err(bone_error_at(.AssetImportFailed, "obj", "OBJ face must have at least 3 vertices", pos))
+                }
+                let fcount: u64 = face_vert_indices.len()
+                for k in 1..(fcount - 1) {
+                    mesh.indices.push(face_vert_indices[0])
+                    mesh.indices.push(face_vert_indices[k])
+                    mesh.indices.push(face_vert_indices[k + 1])
+                }
+            }
+        }
+        pos = if (line_end < n) { line_end + 1 } else { n }
+    }
+    .Ok(mesh)
+}
+
+/// Parses Wavefront OBJ text into backend-agnostic MeshData.
+pub fn obj_parse(text: str) -> Result<MeshData, BoneError> {
+    obj_parse_bytes(obj_str_to_bytes(text))
+}

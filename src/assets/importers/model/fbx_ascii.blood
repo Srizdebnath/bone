@@ -1,0 +1,183 @@
+// Bone Assets — ASCII FBX Subset Detector & Validator (FR-AST-002, FR-AST-008)
+// Detects and rejects binary FBX ("Kaydara FBX Binary") with typed ErrorKind::UnsupportedFormat.
+// Validates structural markers for ASCII FBX subset inputs without crashing on malformed data.
+
+/// Summary metadata extracted from a validated ASCII FBX subset document.
+@derive(Copy, Eq)
+pub struct FbxAsciiInfo {
+    pub version: u32
+    pub has_header_extension: bool
+    pub has_objects: bool
+    pub geometry_count: u32
+}
+
+/// Returns true if bytes begin with the ASCII pattern "Kaydara FBX Binary".
+pub fn fbx_is_binary(data: Vec<u8>) -> bool {
+    let magic: str = "Kaydara FBX Binary"
+    let mlen: u64 = magic.len()
+    if (data.len() < mlen) {
+        return false
+    }
+    for i in 0..mlen {
+        if (data[i] != magic.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+/// Returns true if data contains the byte sequence needle anywhere in data.
+pub fn fbx_contains_str(data: Vec<u8>, needle: str) -> bool {
+    let nlen: u64 = needle.len()
+    if (nlen == 0) {
+        return true
+    }
+    if (data.len() < nlen) {
+        return false
+    }
+    let limit: u64 = data.len() - nlen + 1
+    for i in 0..limit {
+        let matched: bool = true
+        for j in 0..nlen {
+            if (data[i + j] != needle.byte(j)) {
+                matched = false
+            }
+        }
+        if (matched) {
+            return true
+        }
+    }
+    false
+}
+
+/// Counts non-overlapping occurrences of needle in data.
+pub fn fbx_count_str(data: Vec<u8>, needle: str) -> u32 {
+    let nlen: u64 = needle.len()
+    if (nlen == 0 || data.len() < nlen) {
+        return 0
+    }
+    let count: u32 = 0
+    let i: u64 = 0
+    let limit: u64 = data.len() - nlen + 1
+    while (i < limit) {
+        let matched: bool = true
+        for j in 0..nlen {
+            if (data[i + j] != needle.byte(j)) {
+                matched = false
+            }
+        }
+        if (matched) {
+            count = count + 1
+            i = i + nlen
+        } else {
+            i = i + 1
+        }
+    }
+    count
+}
+
+/// Counts FBX object declarations of the form "Geometry:" (excluding "Geometry::" name prefixes).
+pub fn fbx_count_geometry_defs(data: Vec<u8>) -> u32 {
+    let needle: str = "Geometry:"
+    let nlen: u64 = needle.len()
+    if (data.len() < nlen) {
+        return 0
+    }
+    let count: u32 = 0
+    let i: u64 = 0
+    let limit: u64 = data.len() - nlen + 1
+    while (i < limit) {
+        let matched: bool = true
+        for j in 0..nlen {
+            if (data[i + j] != needle.byte(j)) {
+                matched = false
+            }
+        }
+        if (matched) {
+            let next_pos: u64 = i + nlen
+            let is_double_colon: bool = next_pos < data.len() && data[next_pos] == 58
+            if (!is_double_colon) {
+                count = count + 1
+            }
+            i = i + nlen
+        } else {
+            i = i + 1
+        }
+    }
+    count
+}
+
+/// Extracts FBXVersion integer value from ASCII FBX bytes, returning 0 if absent.
+pub fn fbx_extract_version(data: Vec<u8>) -> u32 {
+    let key: str = "FBXVersion:"
+    let klen: u64 = key.len()
+    if (data.len() < klen) {
+        return 0
+    }
+    let limit: u64 = data.len() - klen + 1
+    for i in 0..limit {
+        let matched: bool = true
+        for j in 0..klen {
+            if (data[i + j] != key.byte(j)) {
+                matched = false
+            }
+        }
+        if (matched) {
+            let p: u64 = i + klen
+            while (p < data.len() && (data[p] == 32 || data[p] == 9)) {
+                p = p + 1
+            }
+            let val: u32 = 0
+            let has_digit: bool = false
+            while (p < data.len() && data[p] >= 48 && data[p] <= 57) {
+                val = val * 10 + (data[p] - 48).to_u32()
+                has_digit = true
+                p = p + 1
+            }
+            if (has_digit) {
+                return val
+            }
+        }
+    }
+    0
+}
+
+/// Converts a UTF-8 string into a byte Vec for uniform FBX validation.
+pub fn fbx_str_to_bytes(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let n: u64 = text.len()
+    for i in 0..n {
+        out.push(text.byte(i))
+    }
+    out
+}
+
+/// Validates an FBX byte buffer as the supported ASCII FBX subset.
+/// Returns ErrorKind::UnsupportedFormat on binary FBX ("Kaydara FBX Binary").
+/// Never panics on truncated, empty, binary, or malformed data.
+pub fn fbx_validate_ascii(data: Vec<u8>) -> Result<FbxAsciiInfo, BoneError> {
+    if (data.len() == 0) {
+        return .Err(bone_error_at(.AssetImportFailed, "fbx", "empty FBX input", 0))
+    }
+    if (fbx_is_binary(data)) {
+        return .Err(bone_error_at(.UnsupportedFormat, "fbx", "binary FBX format is not supported; export as ASCII FBX", 0))
+    }
+    let has_header: bool = fbx_contains_str(data, "FBXHeaderExtension:")
+    let has_objects: bool = fbx_contains_str(data, "Objects:")
+    if (!has_header && !has_objects) {
+        return .Err(bone_error_at(.AssetImportFailed, "fbx", "input does not contain ASCII FBX header or Objects section", 0))
+    }
+    let version: u32 = fbx_extract_version(data)
+    let geom_count: u32 = fbx_count_geometry_defs(data)
+    .Ok(FbxAsciiInfo {
+        version: version
+        has_header_extension: has_header
+        has_objects: has_objects
+        geometry_count: geom_count
+    })
+}
+
+/// Validates an ASCII FBX string against the supported subset.
+pub fn fbx_validate_ascii_str(text: str) -> Result<FbxAsciiInfo, BoneError> {
+    fbx_validate_ascii(fbx_str_to_bytes(text))
+}
