@@ -1,0 +1,258 @@
+// Bone Physics 2D — Rigid Bodies, Shapes & Semi-Implicit Euler Integration
+// Pure deterministic simulation (FR-PHY-001, FR-PHY-009). Zero I/O/Clock/RNG.
+
+pub const P2D_EPSILON: f32 = 0.00001
+pub const P2D_DEFAULT_GRAVITY_Y: f32 = -9.81
+pub const P2D_DEFAULT_RESTITUTION: f32 = 0.2
+pub const P2D_DEFAULT_FRICTION: f32 = 0.4
+
+/// Deterministic f32 absolute value.
+pub fn p2d_abs(x: f32) -> f32 {
+    if (x < 0.0) { -x } else { x }
+}
+
+/// Deterministic f32 minimum.
+pub fn p2d_min(a: f32, b: f32) -> f32 {
+    if (a < b) { a } else { b }
+}
+
+/// Deterministic f32 maximum.
+pub fn p2d_max(a: f32, b: f32) -> f32 {
+    if (a > b) { a } else { b }
+}
+
+/// Deterministic f32 clamp to [lo, hi].
+pub fn p2d_clamp(x: f32, lo: f32, hi: f32) -> f32 {
+    if (x < lo) {
+        lo
+    } else if (x > hi) {
+        hi
+    } else {
+        x
+    }
+}
+
+/// Deterministic Newton-Raphson square root for non-negative f32.
+/// Fixed iteration count ensures bit-identical results across platforms.
+pub fn p2d_sqrt(x: f32) -> f32 {
+    if (x <= 0.0) {
+        return 0.0
+    }
+    let guess: f32 = if (x > 1.0) { x * 0.5 } else { 1.0 }
+    let i: u32 = 0
+    while (i < 16) {
+        let next = 0.5 * (guess + x / guess)
+        guess = next
+        i += 1
+    }
+    guess
+}
+
+/// Normalizes a 2D vector, returning zero vector if length is below epsilon.
+pub fn p2d_vec2_normalize(v: Vec2) -> Vec2 {
+    let lsq = vec2_len_sq(v)
+    if (lsq <= P2D_EPSILON * P2D_EPSILON) {
+        return vec2_zero()
+    }
+    let inv = 1.0 / p2d_sqrt(lsq)
+    vec2_scale(v, inv)
+}
+
+/// 2D vector length.
+pub fn p2d_vec2_len(v: Vec2) -> f32 {
+    p2d_sqrt(vec2_len_sq(v))
+}
+
+/// 2D scalar cross product (z component of 3D cross).
+pub fn p2d_vec2_cross(a: Vec2, b: Vec2) -> f32 {
+    a.x * b.y - a.y * b.x
+}
+
+/// Body simulation category (FR-PHY-001).
+@derive(Copy, Eq)
+pub enum BodyType2D {
+    Dynamic
+    Kinematic
+    Static
+}
+
+/// 2D collision shape primitive (FR-PHY-001).
+@derive(Copy, Eq)
+pub enum Shape2D {
+    Circle(f32)
+    Box(f32, f32)
+}
+
+/// 2D rigid body state stored in deterministic simulation order.
+@derive(Copy, Eq)
+pub struct RigidBody2D {
+    pub id: u32
+    pub body_type: BodyType2D
+    pub shape: Shape2D
+    pub position: Vec2
+    pub velocity: Vec2
+    pub force: Vec2
+    pub rotation: f32
+    pub angular_velocity: f32
+    pub torque: f32
+    pub mass: f32
+    pub inv_mass: f32
+    pub inertia: f32
+    pub inv_inertia: f32
+    pub restitution: f32
+    pub friction: f32
+    pub gravity_scale: f32
+    pub linear_damping: f32
+    pub is_trigger: bool
+    pub fixed_rotation: bool
+}
+
+fn shape_inertia_2d(shape: Shape2D, mass: f32) -> f32 {
+    match shape {
+        .Circle(r) => 0.5 * mass * r * r
+        .Box(hw, hh) => {
+            let w = hw * 2.0
+            let h = hh * 2.0
+            (mass * (w * w + h * h)) / 12.0
+        }
+    }
+}
+
+/// Creates a 2D rigid body with computed mass and moment of inertia.
+pub fn rigid_body2d_new(
+    id: u32
+    body_type: BodyType2D
+    shape: Shape2D
+    position: Vec2
+    mass: f32
+) -> RigidBody2D {
+    let is_dyn = body_type == .Dynamic && mass > 0.0
+    let m: f32 = if (is_dyn) { mass } else { 0.0 }
+    let inv_m: f32 = if (is_dyn) { 1.0 / mass } else { 0.0 }
+    let iner: f32 = if (is_dyn) { shape_inertia_2d(shape, mass) } else { 0.0 }
+    let inv_iner: f32 = if (is_dyn && iner > P2D_EPSILON) { 1.0 / iner } else { 0.0 }
+    RigidBody2D {
+        id: id
+        body_type: body_type
+        shape: shape
+        position: position
+        velocity: vec2_zero()
+        force: vec2_zero()
+        rotation: 0.0
+        angular_velocity: 0.0
+        torque: 0.0
+        mass: m
+        inv_mass: inv_m
+        inertia: iner
+        inv_inertia: inv_iner
+        restitution: P2D_DEFAULT_RESTITUTION
+        friction: P2D_DEFAULT_FRICTION
+        gravity_scale: 1.0
+        linear_damping: 0.0
+        is_trigger: false
+        fixed_rotation: false
+    }
+}
+
+/// Convenience constructor for a dynamic circle rigid body.
+pub fn rigid_body2d_dynamic_circle(id: u32, position: Vec2, radius: f32, mass: f32) -> RigidBody2D {
+    rigid_body2d_new(id, .Dynamic, .Circle(radius), position, mass)
+}
+
+/// Convenience constructor for a dynamic axis-aligned box rigid body.
+pub fn rigid_body2d_dynamic_box(id: u32, position: Vec2, half_w: f32, half_h: f32, mass: f32) -> RigidBody2D {
+    rigid_body2d_new(id, .Dynamic, .Box(half_w, half_h), position, mass)
+}
+
+/// Convenience constructor for a static circle collider.
+pub fn rigid_body2d_static_circle(id: u32, position: Vec2, radius: f32) -> RigidBody2D {
+    rigid_body2d_new(id, .Static, .Circle(radius), position, 0.0)
+}
+
+/// Convenience constructor for a static box collider.
+pub fn rigid_body2d_static_box(id: u32, position: Vec2, half_w: f32, half_h: f32) -> RigidBody2D {
+    rigid_body2d_new(id, .Static, .Box(half_w, half_h), position, 0.0)
+}
+
+/// Convenience constructor for a kinematic box body.
+pub fn rigid_body2d_kinematic_box(id: u32, position: Vec2, half_w: f32, half_h: f32) -> RigidBody2D {
+    rigid_body2d_new(id, .Kinematic, .Box(half_w, half_h), position, 0.0)
+}
+
+/// Accumulates a world-space force on a dynamic body.
+pub fn rigid_body2d_apply_force(mut body: RigidBody2D, f: Vec2) {
+    if (body.body_type == .Dynamic) {
+        body.force = vec2_add(body.force, f)
+    }
+}
+
+/// Applies an instantaneous linear impulse to a dynamic body.
+pub fn rigid_body2d_apply_impulse(mut body: RigidBody2D, impulse: Vec2) {
+    if (body.body_type == .Dynamic) {
+        body.velocity = vec2_add(body.velocity, vec2_scale(impulse, body.inv_mass))
+    }
+}
+
+/// Integrates a single rigid body forward by `dt` using semi-implicit Euler.
+pub fn rigid_body2d_integrate(mut body: RigidBody2D, gravity: Vec2, dt: f32) {
+    if (dt <= 0.0) {
+        return
+    }
+    match body.body_type {
+        .Static => {
+            body.force = vec2_zero()
+            body.torque = 0.0
+        }
+        .Kinematic => {
+            body.position = vec2_add(body.position, vec2_scale(body.velocity, dt))
+            if (!body.fixed_rotation) {
+                body.rotation += body.angular_velocity * dt
+            }
+            body.force = vec2_zero()
+            body.torque = 0.0
+        }
+        .Dynamic => {
+            let accel = vec2_add(
+                vec2_scale(gravity, body.gravity_scale),
+                vec2_scale(body.force, body.inv_mass)
+            )
+            body.velocity = vec2_add(body.velocity, vec2_scale(accel, dt))
+            if (body.linear_damping > 0.0) {
+                let damp = p2d_clamp(1.0 - body.linear_damping * dt, 0.0, 1.0)
+                body.velocity = vec2_scale(body.velocity, damp)
+            }
+            body.position = vec2_add(body.position, vec2_scale(body.velocity, dt))
+            if (!body.fixed_rotation) {
+                body.angular_velocity += body.torque * body.inv_inertia * dt
+                body.rotation += body.angular_velocity * dt
+            }
+            body.force = vec2_zero()
+            body.torque = 0.0
+        }
+    }
+}
+
+/// Computes the world-space axis-aligned bounding box for a 2D rigid body.
+pub fn rigid_body2d_aabb(body: RigidBody2D) -> Aabb2D {
+    match body.shape {
+        .Circle(r) => Aabb2D {
+            min: vec2(body.position.x - r, body.position.y - r)
+            max: vec2(body.position.x + r, body.position.y + r)
+        }
+        .Box(hw, hh) => Aabb2D {
+            min: vec2(body.position.x - hw, body.position.y - hh)
+            max: vec2(body.position.x + hw, body.position.y + hh)
+        }
+    }
+}
+
+/// Integrates all bodies in index order for deterministic stepping.
+pub fn physics2d_step_bodies(mut bodies: Vec<RigidBody2D>, gravity: Vec2, dt: f32) {
+    let i: u64 = 0
+    while (i < bodies.len()) {
+        let b = bodies[i]
+        rigid_body2d_integrate(mut b, gravity, dt)
+        bodies[i] = b
+        i += 1
+    }
+}

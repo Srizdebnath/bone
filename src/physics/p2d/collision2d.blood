@@ -1,0 +1,419 @@
+// Bone Physics 2D — Broadphase, Narrowphase, Impulse Response & Event Diffing
+// Deterministic contact manifolds and canonical (min, max) event pairs
+// (FR-PHY-002, FR-PHY-009, FR-PHY-010).
+
+pub const P2D_POS_CORRECTION_PERCENT: f32 = 0.8
+pub const P2D_POS_CORRECTION_SLOP: f32 = 0.005
+
+/// Narrowphase contact manifold between two colliding rigid bodies.
+@derive(Copy, Eq)
+pub struct ContactManifold2D {
+    pub pair: PairKey
+    pub index_a: u32
+    pub index_b: u32
+    pub normal: Vec2
+    pub penetration: f32
+    pub contact_point: Vec2
+    pub is_trigger: bool
+}
+
+/// Lifecycle state for a collider pair event (FR-PHY-010).
+@derive(Copy, Eq)
+pub enum CollisionEventKind2D {
+    Enter
+    Stay
+    Exit
+}
+
+/// Emitted collision event keyed canonically by (min(id_a, id_b), max(id_a, id_b)).
+@derive(Copy, Eq)
+pub struct CollisionEvent2D {
+    pub pair: PairKey
+    pub kind: CollisionEventKind2D
+    pub is_trigger: bool
+}
+
+/// Circle vs Circle narrowphase contact detection.
+pub fn collide_circle_circle(
+    a: RigidBody2D
+    b: RigidBody2D
+    idx_a: u32
+    idx_b: u32
+    ra: f32
+    rb: f32
+) -> Option<ContactManifold2D> {
+    let delta = vec2_sub(b.position, a.position)
+    let r_sum = ra + rb
+    let dist_sq = vec2_len_sq(delta)
+    if (dist_sq >= r_sum * r_sum) {
+        return .None
+    }
+    let dist = p2d_sqrt(dist_sq)
+    let normal: Vec2 = if (dist > P2D_EPSILON) {
+        vec2_scale(delta, 1.0 / dist)
+    } else {
+        vec2(0.0, 1.0)
+    }
+    let pen = r_sum - dist
+    let contact = vec2_add(a.position, vec2_scale(normal, ra - pen * 0.5))
+    .Some(ContactManifold2D {
+        pair: pair_key_canonical(a.id, b.id)
+        index_a: idx_a
+        index_b: idx_b
+        normal: normal
+        penetration: pen
+        contact_point: contact
+        is_trigger: a.is_trigger || b.is_trigger
+    })
+}
+
+/// Axis-aligned Box vs Box narrowphase contact detection.
+pub fn collide_box_box(
+    a: RigidBody2D
+    b: RigidBody2D
+    idx_a: u32
+    idx_b: u32
+    ahw: f32
+    ahh: f32
+    bhw: f32
+    bhh: f32
+) -> Option<ContactManifold2D> {
+    let delta = vec2_sub(b.position, a.position)
+    let overlap_x = (ahw + bhw) - p2d_abs(delta.x)
+    if (overlap_x <= 0.0) {
+        return .None
+    }
+    let overlap_y = (ahh + bhh) - p2d_abs(delta.y)
+    if (overlap_y <= 0.0) {
+        return .None
+    }
+    let normal: Vec2 = if (overlap_x < overlap_y) {
+        if (delta.x < 0.0) { vec2(-1.0, 0.0) } else { vec2(1.0, 0.0) }
+    } else {
+        if (delta.y < 0.0) { vec2(0.0, -1.0) } else { vec2(0.0, 1.0) }
+    }
+    let pen = if (overlap_x < overlap_y) { overlap_x } else { overlap_y }
+    let contact = vec2_scale(vec2_add(a.position, b.position), 0.5)
+    .Some(ContactManifold2D {
+        pair: pair_key_canonical(a.id, b.id)
+        index_a: idx_a
+        index_b: idx_b
+        normal: normal
+        penetration: pen
+        contact_point: contact
+        is_trigger: a.is_trigger || b.is_trigger
+    })
+}
+
+/// Circle vs Axis-aligned Box narrowphase contact detection.
+/// When `swap` is true, normal points from box (body a) to circle (body b).
+pub fn collide_circle_box(
+    circle: RigidBody2D
+    box_body: RigidBody2D
+    idx_c: u32
+    idx_b: u32
+    radius: f32
+    hw: f32
+    hh: f32
+    swap: bool
+) -> Option<ContactManifold2D> {
+    let rel = vec2_sub(circle.position, box_body.position)
+    let closest = vec2(
+        p2d_clamp(rel.x, -hw, hw),
+        p2d_clamp(rel.y, -hh, hh)
+    )
+    let diff = vec2_sub(rel, closest)
+    let dist_sq = vec2_len_sq(diff)
+    let inside = p2d_abs(rel.x) <= hw && p2d_abs(rel.y) <= hh
+
+    if (!inside && dist_sq >= radius * radius) {
+        return .None
+    }
+
+    let normal_from_box: Vec2 = vec2(0.0, 1.0)
+    let pen: f32 = 0.0
+    if (inside) {
+        let dx = hw - p2d_abs(rel.x)
+        let dy = hh - p2d_abs(rel.y)
+        if (dx < dy) {
+            normal_from_box = if (rel.x < 0.0) { vec2(-1.0, 0.0) } else { vec2(1.0, 0.0) }
+            pen = dx + radius
+        } else {
+            normal_from_box = if (rel.y < 0.0) { vec2(0.0, -1.0) } else { vec2(0.0, 1.0) }
+            pen = dy + radius
+        }
+    } else {
+        let dist = p2d_sqrt(dist_sq)
+        normal_from_box = if (dist > P2D_EPSILON) {
+            vec2_scale(diff, 1.0 / dist)
+        } else {
+            vec2(0.0, 1.0)
+        }
+        pen = radius - dist
+    }
+
+    let final_normal = if (swap) { normal_from_box } else { vec2_scale(normal_from_box, -1.0) }
+    let world_contact = vec2_add(box_body.position, closest)
+    let ia = if (swap) { idx_b } else { idx_c }
+    let ib = if (swap) { idx_c } else { idx_b }
+    .Some(ContactManifold2D {
+        pair: pair_key_canonical(circle.id, box_body.id)
+        index_a: ia
+        index_b: ib
+        normal: final_normal
+        penetration: pen
+        contact_point: world_contact
+        is_trigger: circle.is_trigger || box_body.is_trigger
+    })
+}
+
+/// Runs broadphase AABB overlap gate followed by narrowphase manifold generation.
+pub fn detect_collision2d(
+    a: RigidBody2D
+    b: RigidBody2D
+    idx_a: u32
+    idx_b: u32
+) -> Option<ContactManifold2D> {
+    if (a.body_type == .Static && b.body_type == .Static) {
+        return .None
+    }
+    let aabb_a = rigid_body2d_aabb(a)
+    let aabb_b = rigid_body2d_aabb(b)
+    if (!aabb2d_overlaps(aabb_a, aabb_b)) {
+        return .None
+    }
+    match a.shape {
+        .Circle(ra) => match b.shape {
+            .Circle(rb) => collide_circle_circle(a, b, idx_a, idx_b, ra, rb)
+            .Box(hw, hh) => collide_circle_box(a, b, idx_a, idx_b, ra, hw, hh, false)
+        }
+        .Box(ahw, ahh) => match b.shape {
+            .Circle(rb) => collide_circle_box(b, a, idx_b, idx_a, rb, ahw, ahh, true)
+            .Box(bhw, bhh) => collide_box_box(a, b, idx_a, idx_b, ahw, ahh, bhw, bhh)
+        }
+    }
+}
+
+/// Generates all active contact manifolds for a slice of bodies in deterministic order.
+pub fn detect_all_collisions2d(bodies: Vec<RigidBody2D>) -> Vec<ContactManifold2D> {
+    let manifolds: Vec<ContactManifold2D> = []
+    let n = bodies.len()
+    let i: u64 = 0
+    while (i < n) {
+        let j: u64 = i + 1
+        while (j < n) {
+            let hit = detect_collision2d(bodies[i], bodies[j], i.to_u32(), j.to_u32())
+            match hit {
+                .Some(m) => {
+                    manifolds.push(m)
+                }
+                .None => {}
+            }
+            j += 1
+        }
+        i += 1
+    }
+    manifolds
+}
+
+/// Resolves a single contact manifold using sequential impulse with restitution and friction.
+pub fn resolve_contact_impulse2d(
+    mut a: RigidBody2D
+    mut b: RigidBody2D
+    m: ContactManifold2D
+) {
+    if (m.is_trigger) {
+        return
+    }
+    let inv_mass_sum = a.inv_mass + b.inv_mass
+    if (inv_mass_sum <= P2D_EPSILON) {
+        return
+    }
+
+    let rv = vec2_sub(b.velocity, a.velocity)
+    let vel_along_normal = vec2_dot(rv, m.normal)
+
+    // Only apply impulse if bodies are approaching
+    if (vel_along_normal < 0.0) {
+        let e = p2d_min(a.restitution, b.restitution)
+        let j = -(1.0 + e) * vel_along_normal / inv_mass_sum
+        let impulse = vec2_scale(m.normal, j)
+        a.velocity = vec2_sub(a.velocity, vec2_scale(impulse, a.inv_mass))
+        b.velocity = vec2_add(b.velocity, vec2_scale(impulse, b.inv_mass))
+
+        // Tangential friction impulse (Coulomb model)
+        let rv2 = vec2_sub(b.velocity, a.velocity)
+        let vn2 = vec2_dot(rv2, m.normal)
+        let tangent_raw = vec2_sub(rv2, vec2_scale(m.normal, vn2))
+        let tangent_len_sq = vec2_len_sq(tangent_raw)
+        if (tangent_len_sq > P2D_EPSILON * P2D_EPSILON) {
+            let tangent = vec2_scale(tangent_raw, 1.0 / p2d_sqrt(tangent_len_sq))
+            let jt_raw = -vec2_dot(rv2, tangent) / inv_mass_sum
+            let mu = p2d_sqrt(p2d_max(0.0, a.friction * b.friction))
+            let max_friction = j * mu
+            let jt = p2d_clamp(jt_raw, -max_friction, max_friction)
+            let friction_impulse = vec2_scale(tangent, jt)
+            a.velocity = vec2_sub(a.velocity, vec2_scale(friction_impulse, a.inv_mass))
+            b.velocity = vec2_add(b.velocity, vec2_scale(friction_impulse, b.inv_mass))
+        }
+    }
+}
+
+/// Applies Baumgarte-style positional correction to prevent sinking of resting contacts.
+pub fn resolve_contact_position2d(
+    mut a: RigidBody2D
+    mut b: RigidBody2D
+    m: ContactManifold2D
+) {
+    if (m.is_trigger) {
+        return
+    }
+    let inv_mass_sum = a.inv_mass + b.inv_mass
+    if (inv_mass_sum <= P2D_EPSILON) {
+        return
+    }
+    let pen = m.penetration - P2D_POS_CORRECTION_SLOP
+    if (pen <= 0.0) {
+        return
+    }
+    let correction = vec2_scale(m.normal, (pen / inv_mass_sum) * P2D_POS_CORRECTION_PERCENT)
+    a.position = vec2_sub(a.position, vec2_scale(correction, a.inv_mass))
+    b.position = vec2_add(b.position, vec2_scale(correction, b.inv_mass))
+}
+
+/// Runs sequential impulse resolution across all manifolds for `iterations` passes,
+/// then applies positional correction once.
+pub fn resolve_contacts2d(
+    mut bodies: Vec<RigidBody2D>
+    manifolds: Vec<ContactManifold2D>
+    iterations: u32
+) {
+    let it: u32 = 0
+    while (it < iterations) {
+        let k: u64 = 0
+        while (k < manifolds.len()) {
+            let m = manifolds[k]
+            let ia = m.index_a.to_u64()
+            let ib = m.index_b.to_u64()
+            let ba = bodies[ia]
+            let bb = bodies[ib]
+            resolve_contact_impulse2d(mut ba, mut bb, m)
+            bodies[ia] = ba
+            bodies[ib] = bb
+            k += 1
+        }
+        it += 1
+    }
+    let k: u64 = 0
+    while (k < manifolds.len()) {
+        let m = manifolds[k]
+        let ia = m.index_a.to_u64()
+        let ib = m.index_b.to_u64()
+        let ba = bodies[ia]
+        let bb = bodies[ib]
+        resolve_contact_position2d(mut ba, mut bb, m)
+        bodies[ia] = ba
+        bodies[ib] = bb
+        k += 1
+    }
+}
+
+/// Checks whether a canonical PairKey exists in a pair list.
+pub fn p2d_pair_list_contains(pairs: Vec<PairKey>, key: PairKey) -> bool {
+    let i: u64 = 0
+    while (i < pairs.len()) {
+        if (pairs[i] == key) {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+/// Extracts canonical PairKeys from a list of contact manifolds.
+pub fn extract_pair_keys2d(manifolds: Vec<ContactManifold2D>) -> Vec<PairKey> {
+    let keys: Vec<PairKey> = []
+    let i: u64 = 0
+    while (i < manifolds.len()) {
+        keys.push(manifolds[i].pair)
+        i += 1
+    }
+    keys
+}
+
+/// Diffs previous active pairs against current manifolds to emit Enter, Stay, and Exit events.
+pub fn diff_collision_events2d(
+    prev_pairs: Vec<PairKey>
+    curr_manifolds: Vec<ContactManifold2D>
+) -> Vec<CollisionEvent2D> {
+    let events: Vec<CollisionEvent2D> = []
+    let curr_pairs: Vec<PairKey> = []
+
+    let i: u64 = 0
+    while (i < curr_manifolds.len()) {
+        let m = curr_manifolds[i]
+        curr_pairs.push(m.pair)
+        let kind: CollisionEventKind2D = if (p2d_pair_list_contains(prev_pairs, m.pair)) {
+            .Stay
+        } else {
+            .Enter
+        }
+        events.push(CollisionEvent2D {
+            pair: m.pair
+            kind: kind
+            is_trigger: m.is_trigger
+        })
+        i += 1
+    }
+
+    let j: u64 = 0
+    while (j < prev_pairs.len()) {
+        let p = prev_pairs[j]
+        if (!p2d_pair_list_contains(curr_pairs, p)) {
+            events.push(CollisionEvent2D {
+                pair: p
+                kind: .Exit
+                is_trigger: false
+            })
+        }
+        j += 1
+    }
+
+    events
+}
+
+/// Self-contained deterministic 2D physics world state.
+pub struct PhysicsWorld2D {
+    pub bodies: Vec<RigidBody2D>
+    pub gravity: Vec2
+    pub prev_pairs: Vec<PairKey>
+    pub events: Vec<CollisionEvent2D>
+    pub velocity_iterations: u32
+    pub fixed_dt: f32
+}
+
+/// Creates a new deterministic 2D physics world using the core FIXED_DT_F32 timestep.
+pub fn physics_world2d_new(gravity: Vec2) -> PhysicsWorld2D {
+    PhysicsWorld2D {
+        bodies: []
+        gravity: gravity
+        prev_pairs: []
+        events: []
+        velocity_iterations: 6
+        fixed_dt: FIXED_DT_F32
+    }
+}
+
+/// Advances the world by one fixed step, returning the emitted collision events count.
+pub fn physics_world2d_step(mut world: PhysicsWorld2D) -> u64 {
+    let dt = world.fixed_dt
+    let bodies = world.bodies
+    physics2d_step_bodies(mut bodies, world.gravity, dt)
+    let manifolds = detect_all_collisions2d(bodies)
+    resolve_contacts2d(mut bodies, manifolds, world.velocity_iterations)
+    let events = diff_collision_events2d(world.prev_pairs, manifolds)
+    world.prev_pairs = extract_pair_keys2d(manifolds)
+    world.events = events
+    world.bodies = bodies
+    world.events.len()
+}

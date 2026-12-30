@@ -1,0 +1,323 @@
+// Bone Physics 2D — Raycast, Circle Cast & Character Controller
+// Pure deterministic spatial queries and kinematic character motion
+// (FR-PHY-007, FR-PHY-008, FR-PHY-009).
+
+/// Hit result returned by `raycast2d` and `circle_cast2d`.
+@derive(Copy, Eq)
+pub struct RayHit2D {
+    pub body_id: u32
+    pub body_index: u32
+    pub point: Vec2
+    pub normal: Vec2
+    pub distance: f32
+}
+
+/// Intersects a normalized ray with a circle of given center and radius.
+fn raycast_circle_geom(
+    origin: Vec2
+    dir: Vec2
+    max_dist: f32
+    center: Vec2
+    radius: f32
+    body_id: u32
+    body_index: u32
+) -> Option<RayHit2D> {
+    let oc = vec2_sub(origin, center)
+    let b = vec2_dot(oc, dir)
+    let c = vec2_len_sq(oc) - radius * radius
+    if (c > 0.0 && b > 0.0) {
+        return .None
+    }
+    let disc = b * b - c
+    if (disc < 0.0) {
+        return .None
+    }
+    let t = -b - p2d_sqrt(disc)
+    if (t < 0.0) {
+        // Origin inside circle
+        if (c <= 0.0) {
+            return .Some(RayHit2D {
+                body_id: body_id
+                body_index: body_index
+                point: origin
+                normal: vec2_scale(dir, -1.0)
+                distance: 0.0
+            })
+        }
+        return .None
+    }
+    if (t > max_dist) {
+        return .None
+    }
+    let pt = vec2_add(origin, vec2_scale(dir, t))
+    let normal = p2d_vec2_normalize(vec2_sub(pt, center))
+    .Some(RayHit2D {
+        body_id: body_id
+        body_index: body_index
+        point: pt
+        normal: normal
+        distance: t
+    })
+}
+
+/// Intersects a normalized ray with an axis-aligned box using the slab method.
+fn raycast_box_geom(
+    origin: Vec2
+    dir: Vec2
+    max_dist: f32
+    center: Vec2
+    hw: f32
+    hh: f32
+    body_id: u32
+    body_index: u32
+) -> Option<RayHit2D> {
+    let min_x = center.x - hw
+    let max_x = center.x + hw
+    let min_y = center.y - hh
+    let max_y = center.y + hh
+
+    let tmin: f32 = 0.0
+    let tmax: f32 = max_dist
+    let hit_normal = vec2_zero()
+
+    if (p2d_abs(dir.x) < P2D_EPSILON) {
+        if (origin.x < min_x || origin.x > max_x) {
+            return .None
+        }
+    } else {
+        let inv_x = 1.0 / dir.x
+        let t1 = (min_x - origin.x) * inv_x
+        let t2 = (max_x - origin.x) * inv_x
+        let nx: f32 = -1.0
+        if (t1 > t2) {
+            let tmp = t1
+            t1 = t2
+            t2 = tmp
+            nx = 1.0
+        }
+        if (t1 > tmin) {
+            tmin = t1
+            hit_normal = vec2(nx, 0.0)
+        }
+        if (t2 < tmax) {
+            tmax = t2
+        }
+        if (tmin > tmax) {
+            return .None
+        }
+    }
+
+    if (p2d_abs(dir.y) < P2D_EPSILON) {
+        if (origin.y < min_y || origin.y > max_y) {
+            return .None
+        }
+    } else {
+        let inv_y = 1.0 / dir.y
+        let t1 = (min_y - origin.y) * inv_y
+        let t2 = (max_y - origin.y) * inv_y
+        let ny: f32 = -1.0
+        if (t1 > t2) {
+            let tmp = t1
+            t1 = t2
+            t2 = tmp
+            ny = 1.0
+        }
+        if (t1 > tmin) {
+            tmin = t1
+            hit_normal = vec2(0.0, ny)
+        }
+        if (t2 < tmax) {
+            tmax = t2
+        }
+        if (tmin > tmax) {
+            return .None
+        }
+    }
+
+    if (tmin < 0.0 || tmin > max_dist) {
+        return .None
+    }
+    let pt = vec2_add(origin, vec2_scale(dir, tmin))
+    .Some(RayHit2D {
+        body_id: body_id
+        body_index: body_index
+        point: pt
+        normal: hit_normal
+        distance: tmin
+    })
+}
+
+/// Casts a ray against all bodies and returns the closest hit within `max_dist`.
+pub fn raycast2d(
+    bodies: Vec<RigidBody2D>
+    origin: Vec2
+    direction: Vec2
+    max_dist: f32
+) -> Option<RayHit2D> {
+    let dir = p2d_vec2_normalize(direction)
+    if (vec2_len_sq(dir) <= P2D_EPSILON * P2D_EPSILON || max_dist < 0.0) {
+        return .None
+    }
+    let best: Option<RayHit2D> = .None
+    let best_dist: f32 = max_dist + 1.0
+    let i: u64 = 0
+    while (i < bodies.len()) {
+        let b = bodies[i]
+        let hit: Option<RayHit2D> = match b.shape {
+            .Circle(r) => raycast_circle_geom(origin, dir, max_dist, b.position, r, b.id, i.to_u32())
+            .Box(hw, hh) => raycast_box_geom(origin, dir, max_dist, b.position, hw, hh, b.id, i.to_u32())
+        }
+        match hit {
+            .Some(h) => {
+                if (h.distance < best_dist) {
+                    best_dist = h.distance
+                    best = .Some(h)
+                }
+            }
+            .None => {}
+        }
+        i += 1
+    }
+    best
+}
+
+/// Sweeps a circle of `radius` along `direction` up to `max_dist` and returns the closest hit.
+/// Uses Minkowski-inflated shape bounds for deterministic O(n) queries.
+pub fn circle_cast2d(
+    bodies: Vec<RigidBody2D>
+    origin: Vec2
+    radius: f32
+    direction: Vec2
+    max_dist: f32
+) -> Option<RayHit2D> {
+    let dir = p2d_vec2_normalize(direction)
+    let r_pad = p2d_max(0.0, radius)
+    if (vec2_len_sq(dir) <= P2D_EPSILON * P2D_EPSILON || max_dist < 0.0) {
+        return .None
+    }
+    let best: Option<RayHit2D> = .None
+    let best_dist: f32 = max_dist + 1.0
+    let i: u64 = 0
+    while (i < bodies.len()) {
+        let b = bodies[i]
+        let hit: Option<RayHit2D> = match b.shape {
+            .Circle(r) => raycast_circle_geom(origin, dir, max_dist, b.position, r + r_pad, b.id, i.to_u32())
+            .Box(hw, hh) => raycast_box_geom(origin, dir, max_dist, b.position, hw + r_pad, hh + r_pad, b.id, i.to_u32())
+        }
+        match hit {
+            .Some(h) => {
+                if (h.distance < best_dist) {
+                    best_dist = h.distance
+                    best = .Some(h)
+                }
+            }
+            .None => {}
+        }
+        i += 1
+    }
+    best
+}
+
+/// Kinematic 2D character controller with gravity, slope limit, and step offset (FR-PHY-008).
+@derive(Copy, Eq)
+pub struct CharacterController2D {
+    pub position: Vec2
+    pub velocity: Vec2
+    pub half_width: f32
+    pub half_height: f32
+    pub gravity: f32
+    pub slope_limit_cos: f32
+    pub step_offset: f32
+    pub is_grounded: bool
+    pub ground_normal: Vec2
+}
+
+pub fn character_controller2d_new(
+    position: Vec2
+    half_width: f32
+    half_height: f32
+) -> CharacterController2D {
+    CharacterController2D {
+        position: position
+        velocity: vec2_zero()
+        half_width: half_width
+        half_height: half_height
+        gravity: P2D_DEFAULT_GRAVITY_Y
+        slope_limit_cos: 0.7071
+        step_offset: 0.25
+        is_grounded: false
+        ground_normal: vec2(0.0, 1.0)
+    }
+}
+
+/// Moves the character controller by `desired_vel` for `dt` against solid colliders.
+pub fn character_controller2d_move(
+    mut cc: CharacterController2D
+    desired_vel: Vec2
+    dt: f32
+    colliders: Vec<RigidBody2D>
+) {
+    if (dt <= 0.0) {
+        return
+    }
+    cc.velocity.x = desired_vel.x
+    if (cc.is_grounded && desired_vel.y <= 0.0) {
+        cc.velocity.y = desired_vel.y
+    } else {
+        cc.velocity.y = desired_vel.y + cc.gravity * dt
+    }
+
+    cc.position = vec2_add(cc.position, vec2_scale(cc.velocity, dt))
+    cc.is_grounded = false
+    cc.ground_normal = vec2(0.0, 1.0)
+
+    let i: u64 = 0
+    while (i < colliders.len()) {
+        let col = colliders[i]
+        if (!col.is_trigger) {
+            let proxy = rigid_body2d_kinematic_box(0, cc.position, cc.half_width, cc.half_height)
+            let hit = detect_collision2d(proxy, col, 0, i.to_u32())
+            match hit {
+                .Some(m) => {
+                    // Normal points from proxy (A) to collider (B), so push out along -normal
+                    let push_dir = vec2_scale(m.normal, -1.0)
+                    let is_horizontal_hit = p2d_abs(push_dir.x) > 0.7
+                    let can_step = false
+                    if (is_horizontal_hit && cc.step_offset > 0.0) {
+                        match col.shape {
+                            .Box(_, chh) => {
+                                let col_top = col.position.y + chh
+                                let cc_bottom = cc.position.y - cc.half_height
+                                let height_diff = col_top - cc_bottom
+                                if (height_diff > 0.0 && height_diff <= cc.step_offset) {
+                                    cc.position.y += height_diff
+                                    cc.is_grounded = true
+                                    cc.ground_normal = vec2(0.0, 1.0)
+                                    can_step = true
+                                }
+                            }
+                            .Circle(_) => {}
+                        }
+                    }
+                    if (!can_step) {
+                        cc.position = vec2_add(cc.position, vec2_scale(push_dir, m.penetration))
+                        if (push_dir.y >= cc.slope_limit_cos) {
+                            cc.is_grounded = true
+                            cc.ground_normal = push_dir
+                            if (cc.velocity.y < 0.0) {
+                                cc.velocity.y = 0.0
+                            }
+                        } else if (push_dir.y < -cc.slope_limit_cos && cc.velocity.y > 0.0) {
+                            cc.velocity.y = 0.0
+                        }
+                        if (is_horizontal_hit) {
+                            cc.velocity.x = 0.0
+                        }
+                    }
+                }
+                .None => {}
+            }
+        }
+        i += 1
+    }
+}

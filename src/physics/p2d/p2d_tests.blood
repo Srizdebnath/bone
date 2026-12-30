@@ -1,0 +1,193 @@
+// Bone Physics 2D — Unit & Determinism Tests
+// Covers FR-PHY-001..003, 007..010.
+
+test "p2d gravity semi-implicit euler integration" {
+    let body = rigid_body2d_dynamic_circle(1, vec2(0.0, 10.0), 0.5, 2.0)
+    let gravity = vec2(0.0, -10.0)
+    let dt: f32 = 0.5
+    rigid_body2d_integrate(mut body, gravity, dt)
+
+    assert body.velocity.y == -5.0
+    assert body.position.y == 7.5
+    assert body.force.y == 0.0
+
+    // Static body ignores gravity
+    let wall = rigid_body2d_static_box(2, vec2(0.0, 0.0), 5.0, 1.0)
+    rigid_body2d_integrate(mut wall, gravity, dt)
+    assert wall.position.y == 0.0
+    assert wall.velocity.y == 0.0
+}
+
+test "p2d circle bounce restitution and position correction" {
+    let ball = rigid_body2d_dynamic_circle(1, vec2(0.0, 0.9), 0.5, 1.0)
+    ball.velocity = vec2(0.0, -4.0)
+    ball.restitution = 1.0
+    let floor = rigid_body2d_static_box(2, vec2(0.0, 0.0), 10.0, 0.5)
+    floor.restitution = 1.0
+
+    let hit = detect_collision2d(ball, floor, 0, 1)
+    match hit {
+        .Some(m) => {
+            assert m.penetration > 0.0
+            assert m.pair == pair_key_canonical(1, 2)
+            resolve_contact_impulse2d(mut ball, mut floor, m)
+            resolve_contact_position2d(mut ball, mut floor, m)
+            assert ball.velocity.y > 3.9
+            assert floor.velocity.y == 0.0
+        }
+        .None => assert false
+    }
+}
+
+test "p2d box-box collision and friction" {
+    let crate = rigid_body2d_dynamic_box(1, vec2(0.0, 0.9), 0.5, 0.5, 1.0)
+    crate.velocity = vec2(5.0, -2.0)
+    crate.restitution = 0.0
+    crate.friction = 0.5
+    let ground = rigid_body2d_static_box(2, vec2(0.0, 0.0), 10.0, 0.5)
+    ground.restitution = 0.0
+    ground.friction = 0.5
+
+    let hit = detect_collision2d(crate, ground, 0, 1)
+    match hit {
+        .Some(m) => {
+            resolve_contact_impulse2d(mut crate, mut ground, m)
+            assert crate.velocity.y == 0.0
+            assert crate.velocity.x < 5.0
+            assert crate.velocity.x >= 0.0
+        }
+        .None => assert false
+    }
+}
+
+test "p2d collision event enter stay exit lifecycle" {
+    let a = rigid_body2d_dynamic_circle(10, vec2(0.0, 0.0), 1.0, 1.0)
+    let b = rigid_body2d_dynamic_circle(3, vec2(1.5, 0.0), 1.0, 1.0)
+
+    let bodies: Vec<RigidBody2D> = [a, b]
+    let m1 = detect_all_collisions2d(bodies)
+    assert m1.len() == 1
+    assert m1[0].pair.a == 3
+    assert m1[0].pair.b == 10
+
+    let prev: Vec<PairKey> = []
+    let ev_enter = diff_collision_events2d(prev, m1)
+    assert ev_enter.len() == 1
+    assert ev_enter[0].kind == .Enter
+
+    let prev2 = extract_pair_keys2d(m1)
+    let ev_stay = diff_collision_events2d(prev2, m1)
+    assert ev_stay.len() == 1
+    assert ev_stay[0].kind == .Stay
+
+    // Separate bodies to trigger Exit
+    let empty: Vec<ContactManifold2D> = []
+    let ev_exit = diff_collision_events2d(prev2, empty)
+    assert ev_exit.len() == 1
+    assert ev_exit[0].kind == .Exit
+    assert ev_exit[0].pair.a == 3
+    assert ev_exit[0].pair.b == 10
+}
+
+test "p2d distance fixed and revolute joints" {
+    let a = rigid_body2d_static_circle(1, vec2(0.0, 0.0), 0.2)
+    let b = rigid_body2d_dynamic_circle(2, vec2(5.0, 0.0), 0.2, 1.0)
+    let dj = distance_joint2d_new(0, 1, 2.0, 1.0)
+    solve_distance_joint2d(mut a, mut b, dj)
+    assert p2d_abs(b.position.x - 2.0) < 0.001
+
+    let c = rigid_body2d_dynamic_box(3, vec2(3.0, 4.0), 0.5, 0.5, 1.0)
+    let fj = fixed_joint2d_new(0, 1, vec2(1.0, 0.0), 0.0)
+    solve_fixed_joint2d(mut a, mut c, fj)
+    assert p2d_abs(c.position.x - 1.0) < 0.001
+    assert p2d_abs(c.position.y) < 0.001
+
+    let d = rigid_body2d_dynamic_box(4, vec2(2.0, 2.0), 0.5, 0.5, 1.0)
+    let rj = revolute_joint2d_new(0, 1, vec2(0.5, 0.0), vec2(-0.5, 0.0))
+    solve_revolute_joint2d(mut a, mut d, rj)
+    assert p2d_abs((d.position.x - 0.5) - 0.5) < 0.001
+    assert p2d_abs(d.position.y) < 0.001
+}
+
+test "p2d raycast and circle cast hit and miss" {
+    let c = rigid_body2d_static_circle(1, vec2(5.0, 0.0), 1.0)
+    let b = rigid_body2d_static_box(2, vec2(10.0, 0.0), 1.0, 1.0)
+    let bodies: Vec<RigidBody2D> = [c, b]
+
+    let hit = raycast2d(bodies, vec2(0.0, 0.0), vec2(1.0, 0.0), 20.0)
+    match hit {
+        .Some(h) => {
+            assert h.body_id == 1
+            assert p2d_abs(h.distance - 4.0) < 0.01
+            assert p2d_abs(h.point.x - 4.0) < 0.01
+            assert h.normal.x < -0.9
+        }
+        .None => assert false
+    }
+
+    let miss = raycast2d(bodies, vec2(0.0, 5.0), vec2(1.0, 0.0), 20.0)
+    match miss {
+        .Some(_) => assert false
+        .None => {}
+    }
+
+    let chit = circle_cast2d(bodies, vec2(0.0, 1.5), 1.0, vec2(1.0, 0.0), 20.0)
+    match chit {
+        .Some(h) => {
+            assert h.body_id == 1
+            assert h.distance > 0.0
+        }
+        .None => assert false
+    }
+}
+
+test "p2d character controller gravity ground and step offset" {
+    let floor = rigid_body2d_static_box(1, vec2(0.0, -0.5), 10.0, 0.5)
+    let step = rigid_body2d_static_box(2, vec2(1.2, 0.1), 0.5, 0.1)
+    let colliders: Vec<RigidBody2D> = [floor, step]
+
+    let cc = character_controller2d_new(vec2(0.0, 0.6), 0.4, 0.5)
+    character_controller2d_move(mut cc, vec2(0.0, 0.0), 0.1, colliders)
+    assert !cc.is_grounded
+    character_controller2d_move(mut cc, vec2(0.0, 0.0), 0.1, colliders)
+    assert cc.is_grounded
+    assert cc.position.y >= 0.49
+
+    // Step onto low ledge within step_offset (0.25)
+    let cc2 = character_controller2d_new(vec2(0.35, 0.51), 0.4, 0.5)
+    cc2.is_grounded = true
+    character_controller2d_move(mut cc2, vec2(1.0, 0.0), 0.05, colliders)
+    assert cc2.is_grounded
+    assert cc2.position.y >= 0.69
+}
+
+test "p2d bit-identical determinism across repeated runs" {
+    let w1 = physics_world2d_new(vec2(0.0, -9.81))
+    let w2 = physics_world2d_new(vec2(0.0, -9.81))
+
+    let b1 = rigid_body2d_dynamic_circle(1, vec2(0.0, 3.0), 0.5, 1.0)
+    b1.restitution = 0.6
+    let b2 = rigid_body2d_dynamic_circle(2, vec2(0.2, 5.0), 0.4, 2.0)
+    b2.restitution = 0.5
+    let fl = rigid_body2d_static_box(3, vec2(0.0, 0.0), 8.0, 0.5)
+    fl.restitution = 0.6
+
+    w1.bodies = [b1, b2, fl]
+    w2.bodies = [b1, b2, fl]
+
+    let step: u32 = 0
+    while (step < 60) {
+        let _ = physics_world2d_step(mut w1)
+        let _ = physics_world2d_step(mut w2)
+        step += 1
+    }
+
+    assert w1.bodies[0].position.x == w2.bodies[0].position.x
+    assert w1.bodies[0].position.y == w2.bodies[0].position.y
+    assert w1.bodies[0].velocity.x == w2.bodies[0].velocity.x
+    assert w1.bodies[0].velocity.y == w2.bodies[0].velocity.y
+    assert w1.bodies[1].position.x == w2.bodies[1].position.x
+    assert w1.bodies[1].position.y == w2.bodies[1].position.y
+    assert w1.bodies[1].velocity.x == w2.bodies[1].velocity.x
+    assert w1.bodies[1].velocity.y == w2.bodies[1].velocity.y
+}
