@@ -1,0 +1,146 @@
+// Bone Platform — EGL Context & Framebuffer Configuration (FR-PLT-002, FR-PLT-003)
+// Pure-Blood EGL 1.5 / OpenGL 3.3 Core configuration descriptors, attribute list builders,
+// and validation returning typed BoneError values.
+
+pub const EGL_NONE: i32 = 0x3038
+pub const EGL_RED_SIZE: i32 = 0x3024
+pub const EGL_GREEN_SIZE: i32 = 0x3023
+pub const EGL_BLUE_SIZE: i32 = 0x3022
+pub const EGL_ALPHA_SIZE: i32 = 0x3021
+pub const EGL_DEPTH_SIZE: i32 = 0x3025
+pub const EGL_STENCIL_SIZE: i32 = 0x3026
+pub const EGL_SURFACE_TYPE: i32 = 0x3033
+pub const EGL_RENDERABLE_TYPE: i32 = 0x3040
+
+pub const EGL_PBUFFER_BIT: i32 = 0x0001
+pub const EGL_WINDOW_BIT: i32 = 0x0004
+pub const EGL_OPENGL_BIT: i32 = 0x0008
+
+pub const EGL_CONTEXT_MAJOR_VERSION: i32 = 0x3098
+pub const EGL_CONTEXT_MINOR_VERSION: i32 = 0x30FB
+pub const EGL_CONTEXT_OPENGL_PROFILE_MASK: i32 = 0x30FD
+pub const EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT: i32 = 0x0001
+
+pub const EGL_GL_DEFAULT_MAJOR: u32 = 3
+pub const EGL_GL_DEFAULT_MINOR: u32 = 3
+pub const EGL_MAX_SWAP_INTERVAL: u32 = 4
+
+/// Target surface kind for an EGL rendering context (FR-PLT-002, FR-PLT-003).
+@derive(Copy, Eq)
+pub enum EglSurfaceKind {
+    Window
+    Pbuffer
+    Surfaceless
+}
+
+/// Pure-Blood EGL context and framebuffer configuration (GL 3.3 Core, RGBA8, D24S8).
+@derive(Copy, Eq)
+pub struct EglContextConfig {
+    pub surface_kind: EglSurfaceKind
+    pub gl_major: u32
+    pub gl_minor: u32
+    pub core_profile: bool
+    pub red_bits: u8
+    pub green_bits: u8
+    pub blue_bits: u8
+    pub alpha_bits: u8
+    pub depth_bits: u8
+    pub stencil_bits: u8
+    pub swap_interval: u32
+}
+
+/// Returns a stable lowercase identifier for an `EglSurfaceKind`.
+pub fn egl_surface_kind_name(kind: EglSurfaceKind) -> str {
+    match kind {
+        .Window => "window"
+        .Pbuffer => "pbuffer"
+        .Surfaceless => "surfaceless"
+    }
+}
+
+/// Returns the EGL_SURFACE_TYPE bitmask matching `kind`.
+pub fn egl_surface_type_bit(kind: EglSurfaceKind) -> i32 {
+    match kind {
+        .Window => EGL_WINDOW_BIT
+        .Pbuffer => EGL_PBUFFER_BIT
+        .Surfaceless => 0
+    }
+}
+
+/// Returns the default OpenGL 3.3 Core, RGBA8 + D24S8, vsync-enabled EGL configuration.
+pub fn egl_context_config_default(surface_kind: EglSurfaceKind) -> EglContextConfig {
+    EglContextConfig {
+        surface_kind: surface_kind
+        gl_major: EGL_GL_DEFAULT_MAJOR
+        gl_minor: EGL_GL_DEFAULT_MINOR
+        core_profile: true
+        red_bits: 8
+        green_bits: 8
+        blue_bits: 8
+        alpha_bits: 8
+        depth_bits: 24
+        stencil_bits: 8
+        swap_interval: 1
+    }
+}
+
+/// Builds an `EGL_NONE`-terminated `eglChooseConfig` attribute list from `cfg`.
+pub fn egl_build_attrib_list(cfg: EglContextConfig) -> Vec<i32> {
+    let attrs: Vec<i32> = Vec.new()
+    attrs.push(EGL_SURFACE_TYPE)
+    attrs.push(egl_surface_type_bit(cfg.surface_kind))
+    attrs.push(EGL_RENDERABLE_TYPE)
+    attrs.push(EGL_OPENGL_BIT)
+    attrs.push(EGL_RED_SIZE)
+    attrs.push(cfg.red_bits.to_i32())
+    attrs.push(EGL_GREEN_SIZE)
+    attrs.push(cfg.green_bits.to_i32())
+    attrs.push(EGL_BLUE_SIZE)
+    attrs.push(cfg.blue_bits.to_i32())
+    attrs.push(EGL_ALPHA_SIZE)
+    attrs.push(cfg.alpha_bits.to_i32())
+    attrs.push(EGL_DEPTH_SIZE)
+    attrs.push(cfg.depth_bits.to_i32())
+    attrs.push(EGL_STENCIL_SIZE)
+    attrs.push(cfg.stencil_bits.to_i32())
+    attrs.push(EGL_NONE)
+    attrs
+}
+
+/// Builds an `EGL_NONE`-terminated `eglCreateContext` attribute list for `cfg`.
+pub fn egl_build_context_attrib_list(cfg: EglContextConfig) -> Vec<i32> {
+    let attrs: Vec<i32> = Vec.new()
+    attrs.push(EGL_CONTEXT_MAJOR_VERSION)
+    attrs.push(cfg.gl_major.to_i32())
+    attrs.push(EGL_CONTEXT_MINOR_VERSION)
+    attrs.push(cfg.gl_minor.to_i32())
+    if (cfg.core_profile) {
+        attrs.push(EGL_CONTEXT_OPENGL_PROFILE_MASK)
+        attrs.push(EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT)
+    }
+    attrs.push(EGL_NONE)
+    attrs
+}
+
+/// Validates an `EglContextConfig` before passing attribute lists to native EGL setup.
+pub fn egl_validate_config(cfg: EglContextConfig) -> Result<bool, BoneError> {
+    if (cfg.gl_major < 3 || (cfg.gl_major == 3 && cfg.gl_minor < 3)) {
+        return .Err(bone_error(.InvalidArgument, "platform.egl", "OpenGL version must be at least 3.3"))
+    }
+    if (cfg.red_bits == 0 || cfg.green_bits == 0 || cfg.blue_bits == 0) {
+        return .Err(bone_error(.InvalidArgument, "platform.egl", "EGL RGB color channel bits must be non-zero"))
+    }
+    if (cfg.red_bits > 16 || cfg.green_bits > 16 || cfg.blue_bits > 16 || cfg.alpha_bits > 16) {
+        return .Err(bone_error(.InvalidArgument, "platform.egl", "EGL color channel bits exceed maximum of 16"))
+    }
+    if (cfg.depth_bits > 32) {
+        return .Err(bone_error(.InvalidArgument, "platform.egl", "EGL depth bits exceed maximum of 32"))
+    }
+    if (cfg.stencil_bits > 8) {
+        return .Err(bone_error(.InvalidArgument, "platform.egl", "EGL stencil bits exceed maximum of 8"))
+    }
+    if (cfg.swap_interval > EGL_MAX_SWAP_INTERVAL) {
+        return .Err(bone_error(.InvalidArgument, "platform.egl", "EGL swap interval exceeds supported maximum"))
+    }
+    .Ok(true)
+}

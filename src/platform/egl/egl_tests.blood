@@ -1,0 +1,185 @@
+// Bone WP-17 Unit Tests — EGL Context & Attribute Lists (FR-PLT-002, FR-PLT-003)
+
+test "egl default config matches GL 3.3 Core RGBA8 D24S8 and vsync" {
+    let cfg = egl_context_config_default(.Window)
+    assert cfg.surface_kind == .Window
+    assert cfg.gl_major == 3
+    assert cfg.gl_minor == 3
+    assert cfg.core_profile
+    assert cfg.red_bits == 8
+    assert cfg.green_bits == 8
+    assert cfg.blue_bits == 8
+    assert cfg.alpha_bits == 8
+    assert cfg.depth_bits == 24
+    assert cfg.stencil_bits == 8
+    assert cfg.swap_interval == 1
+
+    assert egl_surface_kind_name(.Window) == "window"
+    assert egl_surface_kind_name(.Pbuffer) == "pbuffer"
+    assert egl_surface_kind_name(.Surfaceless) == "surfaceless"
+
+    match egl_validate_config(cfg) {
+        .Ok(ok) => assert ok
+        .Err(_) => assert false
+    }
+}
+
+test "egl attribute list encodes framebuffer config and terminates with EGL_NONE" {
+    let win_cfg = egl_context_config_default(.Window)
+    let attrs = egl_build_attrib_list(win_cfg)
+    assert attrs.len() == 17
+    assert attrs[0] == EGL_SURFACE_TYPE
+    assert attrs[1] == EGL_WINDOW_BIT
+    assert attrs[2] == EGL_RENDERABLE_TYPE
+    assert attrs[3] == EGL_OPENGL_BIT
+    assert attrs[4] == EGL_RED_SIZE
+    assert attrs[5] == 8
+    assert attrs[6] == EGL_GREEN_SIZE
+    assert attrs[7] == 8
+    assert attrs[8] == EGL_BLUE_SIZE
+    assert attrs[9] == 8
+    assert attrs[10] == EGL_ALPHA_SIZE
+    assert attrs[11] == 8
+    assert attrs[12] == EGL_DEPTH_SIZE
+    assert attrs[13] == 24
+    assert attrs[14] == EGL_STENCIL_SIZE
+    assert attrs[15] == 8
+    assert attrs[16] == EGL_NONE
+
+    let pbuf_attrs = egl_build_attrib_list(egl_context_config_default(.Pbuffer))
+    assert pbuf_attrs[1] == EGL_PBUFFER_BIT
+
+    let sless_attrs = egl_build_attrib_list(egl_context_config_default(.Surfaceless))
+    assert sless_attrs[1] == 0
+}
+
+test "egl context attribute list encodes GL 3.3 Core profile" {
+    let cfg = egl_context_config_default(.Surfaceless)
+    let ctx_attrs = egl_build_context_attrib_list(cfg)
+    assert ctx_attrs.len() == 7
+    assert ctx_attrs[0] == EGL_CONTEXT_MAJOR_VERSION
+    assert ctx_attrs[1] == 3
+    assert ctx_attrs[2] == EGL_CONTEXT_MINOR_VERSION
+    assert ctx_attrs[3] == 3
+    assert ctx_attrs[4] == EGL_CONTEXT_OPENGL_PROFILE_MASK
+    assert ctx_attrs[5] == EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT
+    assert ctx_attrs[6] == EGL_NONE
+
+    let compat = EglContextConfig {
+        surface_kind: .Window
+        gl_major: 3
+        gl_minor: 3
+        core_profile: false
+        red_bits: 8
+        green_bits: 8
+        blue_bits: 8
+        alpha_bits: 8
+        depth_bits: 24
+        stencil_bits: 8
+        swap_interval: 0
+    }
+    let compat_attrs = egl_build_context_attrib_list(compat)
+    assert compat_attrs.len() == 5
+    assert compat_attrs[4] == EGL_NONE
+    match egl_validate_config(compat) {
+        .Ok(ok) => assert ok
+        .Err(_) => assert false
+    }
+}
+
+test "egl validate config rejects invalid version color depth stencil and swap interval" {
+    let base = egl_context_config_default(.Window)
+
+    let bad_ver = EglContextConfig {
+        surface_kind: base.surface_kind
+        gl_major: 3
+        gl_minor: 2
+        core_profile: base.core_profile
+        red_bits: base.red_bits
+        green_bits: base.green_bits
+        blue_bits: base.blue_bits
+        alpha_bits: base.alpha_bits
+        depth_bits: base.depth_bits
+        stencil_bits: base.stencil_bits
+        swap_interval: base.swap_interval
+    }
+    match egl_validate_config(bad_ver) {
+        .Ok(_) => assert false
+        .Err(err) => {
+            assert err.kind == .InvalidArgument
+            assert err.subsystem == "platform.egl"
+        }
+    }
+
+    let bad_rgb = EglContextConfig {
+        surface_kind: base.surface_kind
+        gl_major: base.gl_major
+        gl_minor: base.gl_minor
+        core_profile: base.core_profile
+        red_bits: 0
+        green_bits: base.green_bits
+        blue_bits: base.blue_bits
+        alpha_bits: base.alpha_bits
+        depth_bits: base.depth_bits
+        stencil_bits: base.stencil_bits
+        swap_interval: base.swap_interval
+    }
+    match egl_validate_config(bad_rgb) {
+        .Ok(_) => assert false
+        .Err(err) => assert err.kind == .InvalidArgument
+    }
+
+    let bad_depth = EglContextConfig {
+        surface_kind: base.surface_kind
+        gl_major: base.gl_major
+        gl_minor: base.gl_minor
+        core_profile: base.core_profile
+        red_bits: base.red_bits
+        green_bits: base.green_bits
+        blue_bits: base.blue_bits
+        alpha_bits: base.alpha_bits
+        depth_bits: 64
+        stencil_bits: base.stencil_bits
+        swap_interval: base.swap_interval
+    }
+    match egl_validate_config(bad_depth) {
+        .Ok(_) => assert false
+        .Err(err) => assert err.kind == .InvalidArgument
+    }
+
+    let bad_stencil = EglContextConfig {
+        surface_kind: base.surface_kind
+        gl_major: base.gl_major
+        gl_minor: base.gl_minor
+        core_profile: base.core_profile
+        red_bits: base.red_bits
+        green_bits: base.green_bits
+        blue_bits: base.blue_bits
+        alpha_bits: base.alpha_bits
+        depth_bits: base.depth_bits
+        stencil_bits: 16
+        swap_interval: base.swap_interval
+    }
+    match egl_validate_config(bad_stencil) {
+        .Ok(_) => assert false
+        .Err(err) => assert err.kind == .InvalidArgument
+    }
+
+    let bad_swap = EglContextConfig {
+        surface_kind: base.surface_kind
+        gl_major: base.gl_major
+        gl_minor: base.gl_minor
+        core_profile: base.core_profile
+        red_bits: base.red_bits
+        green_bits: base.green_bits
+        blue_bits: base.blue_bits
+        alpha_bits: base.alpha_bits
+        depth_bits: base.depth_bits
+        stencil_bits: base.stencil_bits
+        swap_interval: 5
+    }
+    match egl_validate_config(bad_swap) {
+        .Ok(_) => assert false
+        .Err(err) => assert err.kind == .InvalidArgument
+    }
+}

@@ -1,0 +1,99 @@
+// Bone WP-17 Unit Tests — Vulkan Surface Plans (FR-PLT-002, FR-PLT-003)
+
+test "vulkan surface plan for x11 reuses xlib extensions" {
+    let plan = vks_plan_for_backend(.X11)
+    assert plan.backend == .X11
+    assert !plan.headless
+    assert plan.extensions.len() == 2
+    assert plan.extensions[0] == PLT_VK_KHR_SURFACE_EXT
+    assert plan.extensions[1] == PLT_X11_VK_SURFACE_EXT
+
+    match vks_validate_plan(plan) {
+        .Ok(ok) => assert ok
+        .Err(_) => assert false
+    }
+}
+
+test "vulkan surface plan for wayland reuses wayland extensions" {
+    let plan = vks_plan_for_backend(.Wayland)
+    assert plan.backend == .Wayland
+    assert !plan.headless
+    assert plan.extensions.len() == 2
+    assert plan.extensions[0] == PLT_VK_KHR_SURFACE_EXT
+    assert plan.extensions[1] == PLT_WAYLAND_VK_SURFACE_EXT
+
+    match vks_validate_plan(plan) {
+        .Ok(ok) => assert ok
+        .Err(_) => assert false
+    }
+}
+
+test "vulkan surface plan for headless sets flag and requires no extensions" {
+    let plan = vks_plan_for_backend(.Headless)
+    assert plan.backend == .Headless
+    assert plan.headless
+    assert plan.extensions.len() == 0
+
+    match vks_validate_plan(plan) {
+        .Ok(ok) => assert ok
+        .Err(_) => assert false
+    }
+}
+
+test "vulkan surface plan validation rejects inconsistent plans" {
+    let bad_headless_flag = VkSurfacePlan {
+        backend: .Headless
+        extensions: Vec.new()
+        headless: false
+    }
+    match vks_validate_plan(bad_headless_flag) {
+        .Ok(_) => assert false
+        .Err(err) => {
+            assert err.kind == .InvalidArgument
+            assert err.subsystem == "platform.vk_surface"
+        }
+    }
+
+    let bad_headless_exts = VkSurfacePlan {
+        backend: .Headless
+        extensions: plt_x11_vk_surface_extensions()
+        headless: true
+    }
+    match vks_validate_plan(bad_headless_exts) {
+        .Ok(_) => assert false
+        .Err(err) => assert err.kind == .InvalidArgument
+    }
+
+    let bad_x11_headless = VkSurfacePlan {
+        backend: .X11
+        extensions: plt_x11_vk_surface_extensions()
+        headless: true
+    }
+    match vks_validate_plan(bad_x11_headless) {
+        .Ok(_) => assert false
+        .Err(err) => assert err.kind == .InvalidArgument
+    }
+
+    let bad_wayland_missing = VkSurfacePlan {
+        backend: .Wayland
+        extensions: Vec.new()
+        headless: false
+    }
+    match vks_validate_plan(bad_wayland_missing) {
+        .Ok(_) => assert false
+        .Err(err) => {
+            assert err.kind == .PlatformError
+            assert err.subsystem == "platform.vk_surface"
+        }
+    }
+
+    let bad_x11_wrong_ext = VkSurfacePlan {
+        backend: .X11
+        extensions: plt_wayland_vk_surface_extensions()
+        headless: false
+    }
+    match vks_validate_plan(bad_x11_wrong_ext) {
+        .Ok(_) => assert false
+        .Err(err) => assert err.kind == .PlatformError
+    }
+}
