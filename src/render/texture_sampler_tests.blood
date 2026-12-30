@@ -1,0 +1,179 @@
+// Bone WP-29 Unit Tests — Mipmap Generator & RGBA8 Texture Sampler
+
+fn tex_test_approx(a: f32, b: f32, eps: f32) -> bool {
+    let d: f32 = a - b
+    let ad: f32 = if (d < 0.0) { -d } else { d }
+    ad <= eps
+}
+
+fn tex_test_set_px(mut tex: TextureData, x: u32, y: u32, r: u8, g: u8, b: u8, a: u8) {
+    let idx: u64 = (y.to_u64() * tex.width.to_u64() + x.to_u64()) * 4
+    tex.pixels[idx] = r
+    tex.pixels[idx + 1] = g
+    tex.pixels[idx + 2] = b
+    tex.pixels[idx + 3] = a
+}
+
+test "tex_generate_mipmaps builds 4x4 to 2x2 to 1x1 chain with exact averaged RGBA8" {
+    let tex: TextureData = texture_data_empty(4, 4)
+
+    // Top-left 2x2 block: exact average = (100, 100, 100, 200)
+    tex_test_set_px(mut tex, 0, 0, 0, 50, 100, 200)
+    tex_test_set_px(mut tex, 1, 0, 200, 150, 100, 200)
+    tex_test_set_px(mut tex, 0, 1, 100, 100, 0, 200)
+    tex_test_set_px(mut tex, 1, 1, 100, 100, 200, 200)
+
+    // Top-right 2x2 block: solid (200, 0, 40, 255)
+    tex_test_set_px(mut tex, 2, 0, 200, 0, 40, 255)
+    tex_test_set_px(mut tex, 3, 0, 200, 0, 40, 255)
+    tex_test_set_px(mut tex, 2, 1, 200, 0, 40, 255)
+    tex_test_set_px(mut tex, 3, 1, 200, 0, 40, 255)
+
+    // Bottom-left 2x2 block: solid (0, 200, 60, 255)
+    tex_test_set_px(mut tex, 0, 2, 0, 200, 60, 255)
+    tex_test_set_px(mut tex, 1, 2, 0, 200, 60, 255)
+    tex_test_set_px(mut tex, 0, 3, 0, 200, 60, 255)
+    tex_test_set_px(mut tex, 1, 3, 0, 200, 60, 255)
+
+    // Bottom-right 2x2 block: solid (100, 100, 100, 90)
+    tex_test_set_px(mut tex, 2, 2, 100, 100, 100, 90)
+    tex_test_set_px(mut tex, 3, 2, 100, 100, 100, 90)
+    tex_test_set_px(mut tex, 2, 3, 100, 100, 100, 90)
+    tex_test_set_px(mut tex, 3, 3, 100, 100, 100, 90)
+
+    let count: u32 = tex_generate_mipmaps(mut tex)
+    assert count == 2
+    assert tex.mipmaps.len() == 2
+    assert tex.generate_mipmaps
+
+    // Mip level 0 (2x2)
+    assert tex.mipmaps[0].width == 2
+    assert tex.mipmaps[0].height == 2
+    assert tex.mipmaps[0].pixels.len() == 16
+    assert tex.mipmaps[0].pixels[0] == 100
+    assert tex.mipmaps[0].pixels[1] == 100
+    assert tex.mipmaps[0].pixels[2] == 100
+    assert tex.mipmaps[0].pixels[3] == 200
+
+    assert tex.mipmaps[0].pixels[4] == 200
+    assert tex.mipmaps[0].pixels[5] == 0
+    assert tex.mipmaps[0].pixels[6] == 40
+    assert tex.mipmaps[0].pixels[7] == 255
+
+    assert tex.mipmaps[0].pixels[8] == 0
+    assert tex.mipmaps[0].pixels[9] == 200
+    assert tex.mipmaps[0].pixels[10] == 60
+    assert tex.mipmaps[0].pixels[11] == 255
+
+    assert tex.mipmaps[0].pixels[12] == 100
+    assert tex.mipmaps[0].pixels[13] == 100
+    assert tex.mipmaps[0].pixels[14] == 100
+    assert tex.mipmaps[0].pixels[15] == 90
+
+    // Mip level 1 (1x1): average of the four 2x2 texels
+    // R: (100 + 200 + 0 + 100) / 4 = 100
+    // G: (100 + 0 + 200 + 100) / 4 = 100
+    // B: (100 + 40 + 60 + 100) / 4 = 75
+    // A: (200 + 255 + 255 + 90) / 4 = 200
+    assert tex.mipmaps[1].width == 1
+    assert tex.mipmaps[1].height == 1
+    assert tex.mipmaps[1].pixels.len() == 4
+    assert tex.mipmaps[1].pixels[0] == 100
+    assert tex.mipmaps[1].pixels[1] == 100
+    assert tex.mipmaps[1].pixels[2] == 75
+    assert tex.mipmaps[1].pixels[3] == 200
+}
+
+test "tex_generate_mipmaps handles 1x1 and non-power-of-two textures" {
+    let single: TextureData = texture_data_empty(1, 1)
+    tex_test_set_px(mut single, 0, 0, 42, 84, 126, 255)
+    assert tex_generate_mipmaps(mut single) == 0
+    assert single.mipmaps.len() == 0
+
+    // 5x3 -> 2x1 -> 1x1
+    let npot: TextureData = texture_data_empty(5, 3)
+    for y in 0..3 {
+        for x in 0..5 {
+            tex_test_set_px(mut npot, x.to_u32(), y.to_u32(), 80, 120, 160, 200)
+        }
+    }
+    let levels: u32 = tex_generate_mipmaps(mut npot)
+    assert levels == 2
+    assert npot.mipmaps[0].width == 2
+    assert npot.mipmaps[0].height == 1
+    assert npot.mipmaps[0].pixels[0] == 80
+    assert npot.mipmaps[0].pixels[1] == 120
+    assert npot.mipmaps[0].pixels[2] == 160
+    assert npot.mipmaps[0].pixels[3] == 200
+    assert npot.mipmaps[1].width == 1
+    assert npot.mipmaps[1].height == 1
+    assert npot.mipmaps[1].pixels[0] == 80
+}
+
+test "tex_wrap_coord handles ClampToEdge Repeat and MirroredRepeat" {
+    let eps: f32 = 0.0001
+
+    assert tex_test_approx(tex_wrap_coord(-0.5, .ClampToEdge), 0.0, eps)
+    assert tex_test_approx(tex_wrap_coord(0.3, .ClampToEdge), 0.3, eps)
+    assert tex_test_approx(tex_wrap_coord(1.7, .ClampToEdge), 1.0, eps)
+
+    assert tex_test_approx(tex_wrap_coord(-0.25, .Repeat), 0.75, eps)
+    assert tex_test_approx(tex_wrap_coord(1.25, .Repeat), 0.25, eps)
+    assert tex_test_approx(tex_wrap_coord(2.0, .Repeat), 0.0, eps)
+
+    assert tex_test_approx(tex_wrap_coord(0.25, .MirroredRepeat), 0.25, eps)
+    assert tex_test_approx(tex_wrap_coord(1.25, .MirroredRepeat), 0.75, eps)
+    assert tex_test_approx(tex_wrap_coord(-0.25, .MirroredRepeat), 0.25, eps)
+    assert tex_test_approx(tex_wrap_coord(2.0, .MirroredRepeat), 0.0, eps)
+}
+
+test "tex_sample_rgba8 nearest vs bilinear midpoint interpolation" {
+    let tex: TextureData = texture_data_empty(2, 2)
+    tex_test_set_px(mut tex, 0, 0, 0, 0, 0, 255)
+    tex_test_set_px(mut tex, 1, 0, 255, 0, 0, 255)
+    tex_test_set_px(mut tex, 0, 1, 0, 255, 0, 255)
+    tex_test_set_px(mut tex, 1, 1, 255, 255, 0, 255)
+
+    let eps: f32 = 0.001
+
+    // Exact corners
+    let c00: Color4 = tex_sample_rgba8(tex, 0.0, 0.0, .Nearest, .ClampToEdge)
+    assert tex_test_approx(c00.r, 0.0, eps)
+    assert tex_test_approx(c00.g, 0.0, eps)
+    assert tex_test_approx(c00.a, 1.0, eps)
+
+    // Midpoint nearest picks one discrete texel (0 or 1, never 0.5)
+    let near_mid: Color4 = tex_sample_rgba8(tex, 0.5, 0.5, .Nearest, .ClampToEdge)
+    assert near_mid.r == 1.0
+    assert near_mid.g == 1.0
+    assert near_mid.b == 0.0
+
+    // Midpoint bilinear blends all four texels to (0.5, 0.5, 0.0, 1.0)
+    let bi_mid: Color4 = tex_sample_rgba8(tex, 0.5, 0.5, .Bilinear, .ClampToEdge)
+    assert tex_test_approx(bi_mid.r, 0.5, eps)
+    assert tex_test_approx(bi_mid.g, 0.5, eps)
+    assert tex_test_approx(bi_mid.b, 0.0, eps)
+    assert tex_test_approx(bi_mid.a, 1.0, eps)
+
+    // Repeat wrap at u=1.0 wraps to u=0.0
+    let rep: Color4 = tex_sample_rgba8(tex, 1.0, 0.0, .Nearest, .Repeat)
+    assert tex_test_approx(rep.r, 0.0, eps)
+    assert tex_test_approx(rep.g, 0.0, eps)
+
+    // MirroredRepeat at u=2.0 mirrors back to u=0.0
+    let mir: Color4 = tex_sample_rgba8(tex, 2.0, 0.0, .Nearest, .MirroredRepeat)
+    assert tex_test_approx(mir.r, 0.0, eps)
+    assert tex_test_approx(mir.g, 0.0, eps)
+}
+
+test "tex_generate_mipmaps and tex_sample_rgba8 handle zero-sized textures safely" {
+    let empty_w: TextureData = texture_data_empty(0, 4)
+    assert tex_generate_mipmaps(mut empty_w) == 0
+    let s1: Color4 = tex_sample_rgba8(empty_w, 0.5, 0.5, .Bilinear, .Repeat)
+    assert s1.r == 0.0 && s1.g == 0.0 && s1.b == 0.0 && s1.a == 0.0
+
+    let empty_both: TextureData = texture_data_empty(0, 0)
+    assert tex_generate_mipmaps(mut empty_both) == 0
+    let s2: Color4 = tex_sample_rgba8(empty_both, 0.25, 0.75, .Nearest, .ClampToEdge)
+    assert s2.r == 0.0 && s2.g == 0.0 && s2.b == 0.0 && s2.a == 0.0
+}
