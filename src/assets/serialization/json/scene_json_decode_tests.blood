@@ -1,0 +1,290 @@
+// Bone WP-18 Unit Tests — JSON Scene Decoder & Full Round-Trip Verification
+
+fn sjd_test_assert_prop_eq(a: PropEntry, b: PropEntry) {
+    assert a.key == b.key
+    match (a.value) {
+        .Bool(av) => {
+            match (b.value) {
+                .Bool(bv) => { assert av == bv }
+                _ => { assert false }
+            }
+        }
+        .I64(av) => {
+            match (b.value) {
+                .I64(bv) => { assert av == bv }
+                _ => { assert false }
+            }
+        }
+        .F32(av) => {
+            match (b.value) {
+                .F32(bv) => { assert av == bv }
+                _ => { assert false }
+            }
+        }
+        .Text(av) => {
+            match (b.value) {
+                .Text(bv) => { assert av == bv }
+                _ => { assert false }
+            }
+        }
+        .AssetRef(av) => {
+            match (b.value) {
+                .AssetRef(bv) => { assert av == bv }
+                _ => { assert false }
+            }
+        }
+    }
+}
+
+fn sjd_test_assert_scene_eq(a: SceneData, b: SceneData) {
+    assert a.schema_version == b.schema_version
+    assert a.name == b.name
+    assert a.objects.len() == b.objects.len()
+    for i in 0..a.objects.len() {
+        let oa: GameObjectData = a.objects[i]
+        let ob: GameObjectData = b.objects[i]
+        assert oa.id == ob.id
+        match (oa.parent_id) {
+            .Some(ap) => {
+                match (ob.parent_id) {
+                    .Some(bp) => { assert ap == bp }
+                    .None => { assert false }
+                }
+            }
+            .None => {
+                match (ob.parent_id) {
+                    .Some(_bp) => { assert false }
+                    .None => {}
+                }
+            }
+        }
+        assert oa.name == ob.name
+        assert oa.tag == ob.tag
+        assert oa.active == ob.active
+        assert oa.pos_x == ob.pos_x
+        assert oa.pos_y == ob.pos_y
+        assert oa.pos_z == ob.pos_z
+        assert oa.rot_x == ob.rot_x
+        assert oa.rot_y == ob.rot_y
+        assert oa.rot_z == ob.rot_z
+        assert oa.rot_w == ob.rot_w
+        assert oa.scale_x == ob.scale_x
+        assert oa.scale_y == ob.scale_y
+        assert oa.scale_z == ob.scale_z
+        assert oa.components.len() == ob.components.len()
+        for j in 0..oa.components.len() {
+            let ca: ComponentData = oa.components[j]
+            let cb: ComponentData = ob.components[j]
+            assert ca.type_name == cb.type_name
+            assert ca.enabled == cb.enabled
+            assert ca.props.len() == cb.props.len()
+            for k in 0..ca.props.len() {
+                sjd_test_assert_prop_eq(ca.props[k], cb.props[k])
+            }
+        }
+    }
+    assert a.assets.len() == b.assets.len()
+    for i in 0..a.assets.len() {
+        assert a.assets[i] == b.assets[i]
+    }
+}
+
+fn sjd_test_sample_scene() -> SceneData {
+    let scene: SceneData = scene_data_empty("Level\"1\\Test\n")
+    let root: GameObjectData = game_object_data_default(1, "Root")
+    root.tag = "world"
+
+    let child: GameObjectData = game_object_data_default(2, "Player\tHero")
+    child.parent_id = .Some(1)
+    child.tag = "hero"
+    child.active = false
+    child.pos_x = 1.5
+    child.pos_y = -2.25
+    child.pos_z = 3.0
+    child.rot_x = 0.0
+    child.rot_y = 0.5
+    child.rot_z = 0.0
+    child.rot_w = 0.875
+    child.scale_x = 2.0
+    child.scale_y = 1.0
+    child.scale_z = 0.5
+
+    let props: Vec<PropEntry> = [
+        PropEntry { key: "grounded", value: .Bool(true) }
+        PropEntry { key: "dead", value: .Bool(false) }
+        PropEntry { key: "hp", value: .I64(100) }
+        PropEntry { key: "debt", value: .I64(-42) }
+        PropEntry { key: "speed", value: .F32(5.5) }
+        PropEntry { key: "label", value: .Text("hero\"1\\2\n3\r4\t5") }
+        PropEntry { key: "sprite", value: .AssetRef("textures/hero.png") }
+    ]
+    let comp: ComponentData = ComponentData {
+        type_name: "CharacterController"
+        enabled: true
+        props: props
+    }
+    child.components.push(comp)
+    scene.objects.push(root)
+    scene.objects.push(child)
+    scene.assets.push("textures/hero.png")
+    scene.assets.push("audio/jump.wav")
+    scene
+}
+
+test "scene json decode round-trips empty scene" {
+    let scene: SceneData = scene_data_empty("EmptyWorld")
+    let json: str = match (scene_json_encode(scene)) {
+        .Ok(s) => s
+        .Err(_e) => { assert false; "" }
+    }
+    let decoded: SceneData = match (scene_json_decode(json)) {
+        .Ok(d) => d
+        .Err(_e) => { assert false; scene_data_empty("") }
+    }
+    sjd_test_assert_scene_eq(scene, decoded)
+}
+
+test "scene json decode round-trips multi-object hierarchy and all PropValue variants" {
+    let scene: SceneData = sjd_test_sample_scene()
+    let json: str = match (scene_json_encode(scene)) {
+        .Ok(s) => s
+        .Err(_e) => { assert false; "" }
+    }
+    let decoded: SceneData = match (scene_json_decode(json)) {
+        .Ok(d) => d
+        .Err(_e) => { assert false; scene_data_empty("") }
+    }
+    sjd_test_assert_scene_eq(scene, decoded)
+}
+
+test "scene json decode handles full SceneData -> JSON -> BNSC -> JSON -> SceneData round-trip" {
+    let scene: SceneData = sjd_test_sample_scene()
+    let envelope: Vec<u8> = match (scene_json_to_bnsc_envelope(scene)) {
+        .Ok(b) => b
+        .Err(_e) => { assert false; [] }
+    }
+    let json_back: str = match (scene_json_from_bnsc_envelope(envelope)) {
+        .Ok(s) => s
+        .Err(_e) => { assert false; "" }
+    }
+    let decoded: SceneData = match (scene_json_decode(json_back)) {
+        .Ok(d) => d
+        .Err(_e) => { assert false; scene_data_empty("") }
+    }
+    sjd_test_assert_scene_eq(scene, decoded)
+}
+
+test "scene json decode supports whitespace and out-of-order keys" {
+    let raw: str = " { \"assets\" : [ \"a.png\" ] , \"objects\" : [ { \"name\" : \"Box\" , \"id\" : 9 , \"components\" : [ { \"props\" : [ { \"value\" : { \"value\" : \"hi\\u0021\" , \"type\" : \"text\" } , \"key\" : \"msg\" } ] , \"enabled\" : false , \"type_name\" : \"Note\" } ] } ] , \"name\" : \"Reordered\" , \"schema_version\" : 1 } "
+    let decoded: SceneData = match (scene_json_decode(raw)) {
+        .Ok(d) => d
+        .Err(_e) => { assert false; scene_data_empty("") }
+    }
+    assert decoded.schema_version == 1
+    assert decoded.name == "Reordered"
+    assert decoded.assets.len() == 1
+    assert decoded.assets[0] == "a.png"
+    assert decoded.objects.len() == 1
+    assert decoded.objects[0].id == 9
+    assert decoded.objects[0].name == "Box"
+    assert decoded.objects[0].components.len() == 1
+    assert decoded.objects[0].components[0].type_name == "Note"
+    assert decoded.objects[0].components[0].enabled == false
+    assert decoded.objects[0].components[0].props.len() == 1
+    assert decoded.objects[0].components[0].props[0].key == "msg"
+    match (decoded.objects[0].components[0].props[0].value) {
+        .Text(s) => { assert s == "hi!" }
+        _ => { assert false }
+    }
+}
+
+test "scene json decode unescapes backspace formfeed and unicode control escapes" {
+    let raw: str = "{\"schema_version\":1,\"name\":\"a\\bb\\fc\\/d\\u0007e\",\"objects\":[],\"assets\":[]}"
+    let decoded: SceneData = match (scene_json_decode(raw)) {
+        .Ok(d) => d
+        .Err(_e) => { assert false; scene_data_empty("") }
+    }
+    assert decoded.name.len() == 9
+    assert decoded.name.byte(0) == 97
+    assert decoded.name.byte(1) == 8
+    assert decoded.name.byte(2) == 98
+    assert decoded.name.byte(3) == 12
+    assert decoded.name.byte(4) == 99
+    assert decoded.name.byte(5) == 47
+    assert decoded.name.byte(6) == 100
+    assert decoded.name.byte(7) == 7
+    assert decoded.name.byte(8) == 101
+}
+
+test "scene json decode rejects malformed truncated and wrong-version input" {
+    // Empty input
+    match (scene_json_decode("")) {
+        .Ok(_s) => { assert false }
+        .Err(e) => { assert e.kind == .InvalidJson }
+    }
+
+    // Wrong root token
+    match (scene_json_decode("[]")) {
+        .Ok(_s) => { assert false }
+        .Err(e) => { assert e.kind == .InvalidJson }
+    }
+
+    // Truncated object
+    match (scene_json_decode("{\"schema_version\":1,\"name\":\"Cut\"")) {
+        .Ok(_s) => { assert false }
+        .Err(e) => { assert e.kind == .InvalidJson }
+    }
+
+    // Unterminated string
+    match (scene_json_decode("{\"schema_version\":1,\"name\":\"open")) {
+        .Ok(_s) => { assert false }
+        .Err(e) => { assert e.kind == .InvalidJson }
+    }
+
+    // Invalid escape sequence
+    match (scene_json_decode("{\"schema_version\":1,\"name\":\"bad\\q\"}")) {
+        .Ok(_s) => { assert false }
+        .Err(e) => { assert e.kind == .InvalidJson }
+    }
+
+    // Missing schema_version
+    match (scene_json_decode("{\"name\":\"NoVer\",\"objects\":[],\"assets\":[]}")) {
+        .Ok(_s) => { assert false }
+        .Err(e) => { assert e.kind == .InvalidJson }
+    }
+
+    // Wrong schema_version
+    match (scene_json_decode("{\"schema_version\":99,\"name\":\"Future\",\"objects\":[],\"assets\":[]}")) {
+        .Ok(_s) => { assert false }
+        .Err(e) => {
+            assert e.kind == .InvalidJson
+            assert e.offset > 0
+        }
+    }
+
+    // Missing scene name
+    match (scene_json_decode("{\"schema_version\":1,\"objects\":[],\"assets\":[]}")) {
+        .Ok(_s) => { assert false }
+        .Err(e) => { assert e.kind == .InvalidJson }
+    }
+
+    // Unknown PropValue type tag
+    let bad_prop: str = "{\"schema_version\":1,\"name\":\"BadProp\",\"objects\":[{\"id\":1,\"parent_id\":null,\"name\":\"O\",\"tag\":\"\",\"active\":true,\"position\":[0,0,0],\"rotation\":[0,0,0,1],\"scale\":[1,1,1],\"components\":[{\"type_name\":\"C\",\"enabled\":true,\"props\":[{\"key\":\"k\",\"value\":{\"type\":\"mystery\",\"value\":1}}]}]}],\"assets\":[]}"
+    match (scene_json_decode(bad_prop)) {
+        .Ok(_s) => { assert false }
+        .Err(e) => { assert e.kind == .InvalidJson }
+    }
+
+    // Wrong position array length
+    let bad_pos: str = "{\"schema_version\":1,\"name\":\"BadPos\",\"objects\":[{\"id\":1,\"parent_id\":null,\"name\":\"O\",\"tag\":\"\",\"active\":true,\"position\":[0,0],\"rotation\":[0,0,0,1],\"scale\":[1,1,1],\"components\":[]}],\"assets\":[]}"
+    match (scene_json_decode(bad_pos)) {
+        .Ok(_s) => { assert false }
+        .Err(e) => { assert e.kind == .InvalidJson }
+    }
+
+    // Trailing garbage after root '}'
+    match (scene_json_decode("{\"schema_version\":1,\"name\":\"Tail\",\"objects\":[],\"assets\":[]} trailing")) {
+        .Ok(_s) => { assert false }
+        .Err(e) => { assert e.kind == .InvalidJson }
+    }
+}
