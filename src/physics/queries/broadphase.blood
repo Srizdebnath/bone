@@ -1,0 +1,217 @@
+// Bone Physics Queries — Deterministic Sweep-and-Prune Broadphase
+// Exact AABB overlap pair generation and region queries with canonical
+// (min_id, max_id) sorting for cross-platform determinism (FR-PHY-002, FR-PHY-005, FR-PHY-009, ADR-001 §6.2).
+
+/// 2D broadphase proxy pairing a body/collider ID with its world-space AABB.
+@derive(Copy, Eq)
+pub struct BpEntry2D {
+    pub id: u32
+    pub bounds: Aabb2D
+}
+
+/// 3D broadphase proxy pairing a body/collider ID with its world-space AABB.
+@derive(Copy, Eq)
+pub struct BpEntry3D {
+    pub id: u32
+    pub bounds: Aabb3D
+}
+
+/// Constructs a 2D broadphase entry.
+pub fn bp_entry2d(id: u32, bounds: Aabb2D) -> BpEntry2D {
+    BpEntry2D { id: id, bounds: bounds }
+}
+
+/// Constructs a 3D broadphase entry.
+pub fn bp_entry3d(id: u32, bounds: Aabb3D) -> BpEntry3D {
+    BpEntry3D { id: id, bounds: bounds }
+}
+
+fn bp_pair_less(a: PairKey, b: PairKey) -> bool {
+    if (a.a != b.a) {
+        a.a < b.a
+    } else {
+        a.b < b.b
+    }
+}
+
+fn bp_entry2d_less(a: BpEntry2D, b: BpEntry2D) -> bool {
+    if (a.bounds.min.x != b.bounds.min.x) {
+        a.bounds.min.x < b.bounds.min.x
+    } else {
+        a.id < b.id
+    }
+}
+
+fn bp_entry3d_less(a: BpEntry3D, b: BpEntry3D) -> bool {
+    if (a.bounds.min.x != b.bounds.min.x) {
+        a.bounds.min.x < b.bounds.min.x
+    } else {
+        a.id < b.id
+    }
+}
+
+fn bp_sort_entries2d(entries: Vec<BpEntry2D>) -> Vec<BpEntry2D> {
+    let sorted: Vec<BpEntry2D> = Vec.new()
+    let i: u64 = 0
+    while (i < entries.len()) {
+        sorted.push(entries[i])
+        let j: u64 = i
+        while (j > 0 && bp_entry2d_less(sorted[j], sorted[j - 1])) {
+            let tmp = sorted[j - 1]
+            sorted[j - 1] = sorted[j]
+            sorted[j] = tmp
+            j -= 1
+        }
+        i += 1
+    }
+    sorted
+}
+
+fn bp_sort_entries3d(entries: Vec<BpEntry3D>) -> Vec<BpEntry3D> {
+    let sorted: Vec<BpEntry3D> = Vec.new()
+    let i: u64 = 0
+    while (i < entries.len()) {
+        sorted.push(entries[i])
+        let j: u64 = i
+        while (j > 0 && bp_entry3d_less(sorted[j], sorted[j - 1])) {
+            let tmp = sorted[j - 1]
+            sorted[j - 1] = sorted[j]
+            sorted[j] = tmp
+            j -= 1
+        }
+        i += 1
+    }
+    sorted
+}
+
+fn bp_sort_and_dedup_pairs(raw: Vec<PairKey>) -> Vec<PairKey> {
+    let sorted: Vec<PairKey> = Vec.new()
+    let i: u64 = 0
+    while (i < raw.len()) {
+        sorted.push(raw[i])
+        let j: u64 = i
+        while (j > 0 && bp_pair_less(sorted[j], sorted[j - 1])) {
+            let tmp = sorted[j - 1]
+            sorted[j - 1] = sorted[j]
+            sorted[j] = tmp
+            j -= 1
+        }
+        i += 1
+    }
+
+    let out: Vec<PairKey> = Vec.new()
+    let k: u64 = 0
+    while (k < sorted.len()) {
+        if (out.len() == 0 || out[out.len() - 1] != sorted[k]) {
+            out.push(sorted[k])
+        }
+        k += 1
+    }
+    out
+}
+
+fn bp_sort_and_dedup_ids(raw: Vec<u32>) -> Vec<u32> {
+    let sorted: Vec<u32> = Vec.new()
+    let i: u64 = 0
+    while (i < raw.len()) {
+        sorted.push(raw[i])
+        let j: u64 = i
+        while (j > 0 && sorted[j] < sorted[j - 1]) {
+            let tmp = sorted[j - 1]
+            sorted[j - 1] = sorted[j]
+            sorted[j] = tmp
+            j -= 1
+        }
+        i += 1
+    }
+
+    let out: Vec<u32> = Vec.new()
+    let k: u64 = 0
+    while (k < sorted.len()) {
+        if (out.len() == 0 || out[out.len() - 1] != sorted[k]) {
+            out.push(sorted[k])
+        }
+        k += 1
+    }
+    out
+}
+
+/// Computes all overlapping 2D AABB pairs using exact sweep-and-prune sorted on min.x.
+/// Returns canonical (min_id, max_id) pairs sorted lexicographically and deduplicated.
+pub fn bp_aabb2d_pairs(entries: Vec<BpEntry2D>) -> Vec<PairKey> {
+    if (entries.len() < 2) {
+        return Vec.new()
+    }
+    let sorted = bp_sort_entries2d(entries)
+    let raw: Vec<PairKey> = Vec.new()
+    let n = sorted.len()
+    let i: u64 = 0
+    while (i < n) {
+        let a = sorted[i]
+        let j: u64 = i + 1
+        while (j < n && sorted[j].bounds.min.x <= a.bounds.max.x) {
+            let b = sorted[j]
+            if (a.id != b.id && aabb2d_overlaps(a.bounds, b.bounds)) {
+                raw.push(pair_key_canonical(a.id, b.id))
+            }
+            j += 1
+        }
+        i += 1
+    }
+    bp_sort_and_dedup_pairs(raw)
+}
+
+/// Computes all overlapping 3D AABB pairs using exact sweep-and-prune sorted on min.x.
+/// Returns canonical (min_id, max_id) pairs sorted lexicographically and deduplicated.
+pub fn bp_aabb3d_pairs(entries: Vec<BpEntry3D>) -> Vec<PairKey> {
+    if (entries.len() < 2) {
+        return Vec.new()
+    }
+    let sorted = bp_sort_entries3d(entries)
+    let raw: Vec<PairKey> = Vec.new()
+    let n = sorted.len()
+    let i: u64 = 0
+    while (i < n) {
+        let a = sorted[i]
+        let j: u64 = i + 1
+        while (j < n && sorted[j].bounds.min.x <= a.bounds.max.x) {
+            let b = sorted[j]
+            if (a.id != b.id && aabb3d_overlaps(a.bounds, b.bounds)) {
+                raw.push(pair_key_canonical(a.id, b.id))
+            }
+            j += 1
+        }
+        i += 1
+    }
+    bp_sort_and_dedup_pairs(raw)
+}
+
+/// Returns sorted, deduplicated IDs of all 2D entries overlapping `query_box`.
+pub fn bp_query_aabb2d(entries: Vec<BpEntry2D>, query_box: Aabb2D) -> Vec<u32> {
+    let sorted = bp_sort_entries2d(entries)
+    let hits: Vec<u32> = Vec.new()
+    let i: u64 = 0
+    while (i < sorted.len() && sorted[i].bounds.min.x <= query_box.max.x) {
+        let e = sorted[i]
+        if (aabb2d_overlaps(e.bounds, query_box)) {
+            hits.push(e.id)
+        }
+        i += 1
+    }
+    bp_sort_and_dedup_ids(hits)
+}
+
+/// Returns sorted, deduplicated IDs of all 3D entries overlapping `query_box`.
+pub fn bp_query_aabb3d(entries: Vec<BpEntry3D>, query_box: Aabb3D) -> Vec<u32> {
+    let sorted = bp_sort_entries3d(entries)
+    let hits: Vec<u32> = Vec.new()
+    let i: u64 = 0
+    while (i < sorted.len() && sorted[i].bounds.min.x <= query_box.max.x) {
+        let e = sorted[i]
+        if (aabb3d_overlaps(e.bounds, query_box)) {
+            hits.push(e.id)
+        }
+        i += 1
+    }
+    bp_sort_and_dedup_ids(hits)
+}

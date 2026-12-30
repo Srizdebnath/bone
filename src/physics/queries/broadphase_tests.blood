@@ -1,0 +1,148 @@
+// Bone Physics Queries — Broadphase Unit & Determinism Tests
+// Verifies 2D/3D overlap detection, disjoint rejection, edge cases,
+// permutation invariance, and sorted region queries (FR-PHY-002, FR-PHY-005, FR-PHY-009).
+
+fn bp_test_box2d(min_x: f32, min_y: f32, max_x: f32, max_y: f32) -> Aabb2D {
+    Aabb2D {
+        min: vec2(min_x, min_y)
+        max: vec2(max_x, max_y)
+    }
+}
+
+fn bp_test_box3d(min_x: f32, min_y: f32, min_z: f32, max_x: f32, max_y: f32, max_z: f32) -> Aabb3D {
+    Aabb3D {
+        min: vec3(min_x, min_y, min_z)
+        max: vec3(max_x, max_y, max_z)
+    }
+}
+
+fn bp_test_pairs_equal(a: Vec<PairKey>, b: Vec<PairKey>) -> bool {
+    if (a.len() != b.len()) {
+        return false
+    }
+    let i: u64 = 0
+    while (i < a.len()) {
+        if (a[i] != b[i]) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+test "bp 2d empty and single entry produce no pairs" {
+    let empty: Vec<BpEntry2D> = Vec.new()
+    assert bp_aabb2d_pairs(empty).len() == 0
+
+    let single: Vec<BpEntry2D> = [bp_entry2d(42, bp_test_box2d(0.0, 0.0, 2.0, 2.0))]
+    assert bp_aabb2d_pairs(single).len() == 0
+}
+
+test "bp 3d empty and single entry produce no pairs" {
+    let empty: Vec<BpEntry3D> = Vec.new()
+    assert bp_aabb3d_pairs(empty).len() == 0
+
+    let single: Vec<BpEntry3D> = [bp_entry3d(7, bp_test_box3d(0.0, 0.0, 0.0, 1.0, 1.0, 1.0))]
+    assert bp_aabb3d_pairs(single).len() == 0
+}
+
+test "bp 2d overlap detection and disjoint rejection" {
+    let a = bp_entry2d(10, bp_test_box2d(0.0, 0.0, 2.0, 2.0))
+    let b = bp_entry2d(3, bp_test_box2d(1.5, 1.0, 4.0, 3.0))
+    let c = bp_entry2d(5, bp_test_box2d(2.0, 0.0, 3.0, 1.0)) // touches a on x=2.0
+    let d = bp_entry2d(8, bp_test_box2d(10.0, 10.0, 12.0, 12.0)) // disjoint
+    let e = bp_entry2d(1, bp_test_box2d(0.5, 5.0, 1.5, 6.0)) // overlaps x with a, disjoint y
+
+    let entries: Vec<BpEntry2D> = [a, b, c, d, e]
+    let pairs = bp_aabb2d_pairs(entries)
+
+    assert pairs.len() == 3
+    assert pairs[0] == pair_key_canonical(3, 5)
+    assert pairs[1] == pair_key_canonical(3, 10)
+    assert pairs[2] == pair_key_canonical(5, 10)
+}
+
+test "bp 3d overlap detection and disjoint rejection" {
+    let a = bp_entry3d(20, bp_test_box3d(0.0, 0.0, 0.0, 2.0, 2.0, 2.0))
+    let b = bp_entry3d(4, bp_test_box3d(1.0, 1.0, 1.0, 3.0, 3.0, 3.0))
+    let c = bp_entry3d(9, bp_test_box3d(0.5, 0.5, 5.0, 1.5, 1.5, 6.0)) // overlaps xy, disjoint z
+    let d = bp_entry3d(12, bp_test_box3d(2.0, 2.0, 2.0, 4.0, 4.0, 4.0)) // touches a & overlaps b
+
+    let entries: Vec<BpEntry3D> = [a, b, c, d]
+    let pairs = bp_aabb3d_pairs(entries)
+
+    assert pairs.len() == 3
+    assert pairs[0] == pair_key_canonical(4, 12)
+    assert pairs[1] == pair_key_canonical(4, 20)
+    assert pairs[2] == pair_key_canonical(12, 20)
+}
+
+test "bp 2d permutation invariance" {
+    let e1 = bp_entry2d(1, bp_test_box2d(0.0, 0.0, 3.0, 3.0))
+    let e2 = bp_entry2d(2, bp_test_box2d(2.0, 2.0, 5.0, 5.0))
+    let e3 = bp_entry2d(3, bp_test_box2d(4.0, 0.0, 6.0, 4.0))
+    let e4 = bp_entry2d(4, bp_test_box2d(10.0, 0.0, 12.0, 2.0))
+    let e5 = bp_entry2d(5, bp_test_box2d(1.0, 1.0, 4.5, 4.5))
+
+    let p1 = bp_aabb2d_pairs([e1, e2, e3, e4, e5])
+    let p2 = bp_aabb2d_pairs([e5, e4, e3, e2, e1])
+    let p3 = bp_aabb2d_pairs([e3, e1, e5, e2, e4])
+
+    assert bp_test_pairs_equal(p1, p2)
+    assert bp_test_pairs_equal(p1, p3)
+    assert p1.len() == 5
+}
+
+test "bp 3d permutation invariance" {
+    let e1 = bp_entry3d(10, bp_test_box3d(0.0, 0.0, 0.0, 3.0, 3.0, 3.0))
+    let e2 = bp_entry3d(2, bp_test_box3d(2.0, 1.0, 1.0, 5.0, 4.0, 4.0))
+    let e3 = bp_entry3d(7, bp_test_box3d(1.0, 2.0, 2.0, 4.0, 5.0, 5.0))
+    let e4 = bp_entry3d(15, bp_test_box3d(20.0, 0.0, 0.0, 22.0, 2.0, 2.0))
+
+    let p1 = bp_aabb3d_pairs([e1, e2, e3, e4])
+    let p2 = bp_aabb3d_pairs([e4, e3, e2, e1])
+    let p3 = bp_aabb3d_pairs([e3, e1, e4, e2])
+
+    assert bp_test_pairs_equal(p1, p2)
+    assert bp_test_pairs_equal(p1, p3)
+    assert p1.len() == 3
+    assert p1[0] == pair_key_canonical(2, 7)
+    assert p1[1] == pair_key_canonical(2, 10)
+    assert p1[2] == pair_key_canonical(7, 10)
+}
+
+test "bp 2d region query returns sorted ids" {
+    let entries: Vec<BpEntry2D> = [
+        bp_entry2d(30, bp_test_box2d(1.0, 1.0, 2.0, 2.0))
+        bp_entry2d(5, bp_test_box2d(0.0, 0.0, 1.0, 1.0))
+        bp_entry2d(12, bp_test_box2d(5.0, 5.0, 6.0, 6.0))
+        bp_entry2d(19, bp_test_box2d(0.5, 0.5, 3.0, 3.0))
+    ]
+    let query_box = bp_test_box2d(0.5, 0.5, 1.5, 1.5)
+    let hits = bp_query_aabb2d(entries, query_box)
+    assert hits.len() == 3
+    assert hits[0] == 5
+    assert hits[1] == 19
+    assert hits[2] == 30
+
+    let miss_region = bp_test_box2d(100.0, 100.0, 101.0, 101.0)
+    assert bp_query_aabb2d(entries, miss_region).len() == 0
+}
+
+test "bp 3d region query returns sorted ids" {
+    let entries: Vec<BpEntry3D> = [
+        bp_entry3d(44, bp_test_box3d(0.0, 0.0, 0.0, 2.0, 2.0, 2.0))
+        bp_entry3d(8, bp_test_box3d(1.0, 1.0, 1.0, 3.0, 3.0, 3.0))
+        bp_entry3d(21, bp_test_box3d(0.0, 0.0, 5.0, 2.0, 2.0, 7.0))
+        bp_entry3d(3, bp_test_box3d(-1.0, -1.0, -1.0, 0.0, 0.0, 0.0))
+    ]
+    let query_box = bp_test_box3d(0.0, 0.0, 0.0, 1.5, 1.5, 1.5)
+    let hits = bp_query_aabb3d(entries, query_box)
+    assert hits.len() == 3
+    assert hits[0] == 3
+    assert hits[1] == 8
+    assert hits[2] == 44
+
+    let miss_region = bp_test_box3d(-10.0, -10.0, -10.0, -5.0, -5.0, -5.0)
+    assert bp_query_aabb3d(entries, miss_region).len() == 0
+}
