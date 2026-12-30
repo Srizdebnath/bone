@@ -1,0 +1,165 @@
+// Bone Platform — Linux Backend Selection & Headless Window (FR-PLT-001, FR-PLT-003..005, IF-006)
+// Pure-Blood implementation reusing WindowConfig, WindowMode, window_config_headless,
+// InputEvent (src/core/services.blood) and BoneError, ErrorKind, bone_error (src/core/errors.blood).
+
+pub const PLT_VK_KHR_SURFACE_EXT: str = "VK_KHR_surface"
+pub const PLT_EGL_PLATFORM_SURFACELESS_EXT: str = "EGL_EXT_platform_device"
+
+/// Available Linux platform backends in preference order (FR-PLT-001, FR-PLT-003).
+@derive(Copy, Eq)
+pub enum PlatformBackend {
+    Wayland
+    X11
+    Headless
+}
+
+/// Returns a stable human-readable name for the selected platform backend.
+pub fn plt_platform_backend_name(backend: PlatformBackend) -> str {
+    match backend {
+        .Wayland => "wayland"
+        .X11 => "x11"
+        .Headless => "headless"
+    }
+}
+
+/// Parses an explicit `BONE_PLATFORM` override string into a `PlatformBackend`.
+/// Returns `BoneError` with `.InvalidArgument` for unrecognized non-empty names.
+pub fn plt_parse_platform_override(override_name: str) -> Result<PlatformBackend, BoneError> {
+    if (override_name == "wayland" || override_name == "Wayland" || override_name == "WAYLAND") {
+        return .Ok(.Wayland)
+    }
+    if (override_name == "x11" || override_name == "X11") {
+        return .Ok(.X11)
+    }
+    if (override_name == "headless" || override_name == "Headless" || override_name == "HEADLESS") {
+        return .Ok(.Headless)
+    }
+    .Err(bone_error(.InvalidArgument, "platform", "Unknown BONE_PLATFORM override"))
+}
+
+/// Deterministic Linux platform backend selector following the priority chain:
+/// `BONE_PLATFORM` override -> `WAYLAND_DISPLAY` -> `DISPLAY` -> `Headless`.
+pub fn plt_select_platform(override_name: str, has_wayland: bool, has_x11: bool) -> PlatformBackend {
+    if (override_name.len() > 0) {
+        let parsed = plt_parse_platform_override(override_name)
+        match parsed {
+            .Ok(backend) => {
+                return backend
+            }
+            .Err(_) => {}
+        }
+    }
+    if (has_wayland) {
+        return .Wayland
+    }
+    if (has_x11) {
+        return .X11
+    }
+    .Headless
+}
+
+/// Headless virtual window state with no OS display dependency (FR-PLT-003, IF-006).
+/// Supports virtual resizing, window properties (FR-PLT-005), close requests,
+/// and a FIFO queue of synthetic `InputEvent`s to pump into `InputService`.
+pub struct HeadlessWindow {
+    pub config: WindowConfig
+    pub backend: PlatformBackend
+    pub should_close: bool
+    pub focused: bool
+    pub events: Vec<InputEvent>
+}
+
+/// Creates a `HeadlessWindow` from an explicit `WindowConfig`.
+pub fn plt_headless_window_new(config: WindowConfig) -> HeadlessWindow {
+    HeadlessWindow {
+        config: WindowConfig {
+            title: config.title.clone()
+            width: config.width
+            height: config.height
+            resizable: config.resizable
+            mode: config.mode
+        }
+        backend: .Headless
+        should_close: false
+        focused: true
+        events: Vec.new()
+    }
+}
+
+/// Creates a default `HeadlessWindow` using `window_config_headless`.
+pub fn plt_headless_window_default(width: u32, height: u32) -> HeadlessWindow {
+    plt_headless_window_new(window_config_headless(width, height))
+}
+
+/// Resizes the headless virtual framebuffer dimensions.
+/// Zero dimensions are ignored to keep the virtual surface valid.
+pub fn plt_headless_resize(mut win: HeadlessWindow, width: u32, height: u32) {
+    if (width == 0 || height == 0) {
+        return
+    }
+    win.config.width = width
+    win.config.height = height
+}
+
+/// Checked resize returning a typed `BoneError` when either dimension is zero.
+pub fn plt_headless_resize_checked(mut win: HeadlessWindow, width: u32, height: u32) -> Result<bool, BoneError> {
+    if (width == 0 || height == 0) {
+        return .Err(bone_error(.InvalidArgument, "platform", "Window dimensions must be non-zero"))
+    }
+    win.config.width = width
+    win.config.height = height
+    .Ok(true)
+}
+
+/// Updates the virtual window title (FR-PLT-005).
+pub fn plt_headless_set_title(mut win: HeadlessWindow, title: str) {
+    win.config.title = title.clone()
+}
+
+/// Updates the virtual window presentation mode (FR-PLT-005).
+pub fn plt_headless_set_mode(mut win: HeadlessWindow, mode: WindowMode) {
+    win.config.mode = mode
+}
+
+/// Updates whether the virtual window is marked resizable (FR-PLT-005).
+pub fn plt_headless_set_resizable(mut win: HeadlessWindow, resizable: bool) {
+    win.config.resizable = resizable
+}
+
+/// Updates virtual focus state.
+pub fn plt_headless_set_focused(mut win: HeadlessWindow, focused: bool) {
+    win.focused = focused
+}
+
+/// Requests that the headless window close on the next loop check.
+pub fn plt_headless_request_close(mut win: HeadlessWindow) {
+    win.should_close = true
+}
+
+/// Returns whether a close request has been raised.
+pub fn plt_headless_should_close(win: HeadlessWindow) -> bool {
+    win.should_close
+}
+
+/// Enqueues a synthetic `InputEvent` into the headless window event buffer.
+pub fn plt_headless_push_event(mut win: HeadlessWindow, event: InputEvent) {
+    win.events.push(event)
+}
+
+/// Returns the number of queued events waiting to be pumped.
+pub fn plt_headless_event_count(win: HeadlessWindow) -> u64 {
+    win.events.len()
+}
+
+/// Drains all queued `InputEvent`s in FIFO order and clears the internal queue.
+pub fn plt_headless_drain_events(mut win: HeadlessWindow) -> Vec<InputEvent> {
+    let out: Vec<InputEvent> = Vec.new()
+    let n: u64 = win.events.len()
+    let i: u64 = 0
+    while (i < n) {
+        out.push(win.events[i])
+        i += 1
+    }
+    win.events.clear()
+    out
+}

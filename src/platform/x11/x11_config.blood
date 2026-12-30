@@ -1,0 +1,93 @@
+// Bone Platform — X11 Window, EGL & Vulkan Surface Configuration (FR-PLT-001, FR-PLT-002, FR-PLT-005)
+// Pure-Blood descriptor builders and surface extension declarations for Linux X11.
+
+pub const PLT_X11_VK_SURFACE_EXT: str = "VK_KHR_xlib_surface"
+pub const PLT_X11_EGL_PLATFORM_EXT: str = "EGL_KHR_platform_x11"
+pub const PLT_X11_DEFAULT_DISPLAY: str = ":0"
+pub const PLT_X11_LIB_NAME: str = "libX11.so.6"
+pub const PLT_X11_EGL_LIB_NAME: str = "libEGL.so.1"
+
+/// EGL framebuffer configuration parameters for an X11 OpenGL context (FR-PLT-002).
+@derive(Copy, Eq)
+pub struct X11EglConfig {
+    pub red_bits: u8
+    pub green_bits: u8
+    pub blue_bits: u8
+    pub alpha_bits: u8
+    pub depth_bits: u8
+    pub stencil_bits: u8
+    pub samples: u8
+    pub swap_interval: u32
+    pub srgb_capable: bool
+}
+
+/// Pure-Blood descriptor for creating an X11 window with EGL or Vulkan surface support.
+pub struct X11WindowDesc {
+    pub display_name: str
+    pub title: str
+    pub width: u32
+    pub height: u32
+    pub resizable: bool
+    pub mode: WindowMode
+    pub egl: X11EglConfig
+    pub egl_platform_ext: str
+    pub vk_extensions: Vec<str>
+}
+
+/// Returns the default RGBA8 + D24S8 EGL configuration for X11.
+pub fn plt_x11_egl_config_default() -> X11EglConfig {
+    X11EglConfig {
+        red_bits: 8
+        green_bits: 8
+        blue_bits: 8
+        alpha_bits: 8
+        depth_bits: 24
+        stencil_bits: 8
+        samples: 0
+        swap_interval: 1
+        srgb_capable: true
+    }
+}
+
+/// Returns the required Vulkan instance extensions for creating an Xlib surface.
+pub fn plt_x11_vk_surface_extensions() -> Vec<str> {
+    let exts: Vec<str> = Vec.new()
+    exts.push(PLT_VK_KHR_SURFACE_EXT.clone())
+    exts.push(PLT_X11_VK_SURFACE_EXT.clone())
+    exts
+}
+
+/// Builds an `X11WindowDesc` from a portable `WindowConfig` and X11 `DISPLAY` string.
+/// Falls back to `PLT_X11_DEFAULT_DISPLAY` when `display_name` is empty.
+pub fn plt_x11_window_desc_from_config(config: WindowConfig, display_name: str) -> X11WindowDesc {
+    let resolved_display = if (display_name.len() > 0) {
+        display_name.clone()
+    } else {
+        PLT_X11_DEFAULT_DISPLAY
+    }
+    X11WindowDesc {
+        display_name: resolved_display
+        title: config.title.clone()
+        width: config.width
+        height: config.height
+        resizable: config.resizable
+        mode: config.mode
+        egl: plt_x11_egl_config_default()
+        egl_platform_ext: PLT_X11_EGL_PLATFORM_EXT
+        vk_extensions: plt_x11_vk_surface_extensions()
+    }
+}
+
+/// Validates an X11 window descriptor before passing it to native FFI setup.
+pub fn plt_x11_validate_desc(desc: X11WindowDesc) -> Result<bool, BoneError> {
+    if (desc.width == 0 || desc.height == 0) {
+        return .Err(bone_error(.InvalidArgument, "platform.x11", "X11 window dimensions must be non-zero"))
+    }
+    if (desc.display_name.len() == 0) {
+        return .Err(bone_error(.InvalidArgument, "platform.x11", "X11 display name must be non-empty"))
+    }
+    if (desc.vk_extensions.len() < 2) {
+        return .Err(bone_error(.PlatformError, "platform.x11", "X11 Vulkan surface extensions missing"))
+    }
+    .Ok(true)
+}
