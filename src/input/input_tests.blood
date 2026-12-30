@@ -1,6 +1,6 @@
 // Bone WP-5 Unit Tests — Double-Buffered Input System (FR-INP-001..005)
 
-fn approx_eq(a: f32, b: f32, eps: f32) -> bool {
+fn input_approx_eq(a: f32, b: f32, eps: f32) -> bool {
     let diff = a - b
     if (diff < 0.0) {
         (-diff) <= eps
@@ -60,12 +60,12 @@ test "mouse movement delta scroll accumulation and buttons" {
     let pos1 = input_mouse_position(s)
     let delta1 = input_mouse_delta(s)
     let scroll1 = input_mouse_scroll(s)
-    assert approx_eq(pos1.x, 100.0, 0.001)
-    assert approx_eq(pos1.y, 50.0, 0.001)
-    assert approx_eq(delta1.x, 100.0, 0.001)
-    assert approx_eq(delta1.y, 50.0, 0.001)
-    assert approx_eq(scroll1.x, 0.5, 0.001)
-    assert approx_eq(scroll1.y, 5.0, 0.001)
+    assert input_approx_eq(pos1.x, 100.0, 0.001)
+    assert input_approx_eq(pos1.y, 50.0, 0.001)
+    assert input_approx_eq(delta1.x, 100.0, 0.001)
+    assert input_approx_eq(delta1.y, 50.0, 0.001)
+    assert input_approx_eq(scroll1.x, 0.5, 0.001)
+    assert input_approx_eq(scroll1.y, 5.0, 0.001)
     assert input_mouse_button_down(s, .Left)
     assert input_mouse_button_pressed(s, .Left)
 
@@ -77,20 +77,20 @@ test "mouse movement delta scroll accumulation and buttons" {
     let pos2 = input_mouse_position(s)
     let delta2 = input_mouse_delta(s)
     let scroll2 = input_mouse_scroll(s)
-    assert approx_eq(pos2.x, 125.0, 0.001)
-    assert approx_eq(pos2.y, 40.0, 0.001)
-    assert approx_eq(delta2.x, 25.0, 0.001)
-    assert approx_eq(delta2.y, -10.0, 0.001)
-    assert approx_eq(scroll2.x, 0.0, 0.001)
-    assert approx_eq(scroll2.y, 0.0, 0.001)
+    assert input_approx_eq(pos2.x, 125.0, 0.001)
+    assert input_approx_eq(pos2.y, 40.0, 0.001)
+    assert input_approx_eq(delta2.x, 25.0, 0.001)
+    assert input_approx_eq(delta2.y, -10.0, 0.001)
+    assert input_approx_eq(scroll2.x, 0.0, 0.001)
+    assert input_approx_eq(scroll2.y, 0.0, 0.001)
     assert !input_mouse_button_down(s, .Left)
     assert input_mouse_button_released(s, .Left)
 
     // Idle frame zeroes delta.
     input_begin_frame(mut s)
     let delta3 = input_mouse_delta(s)
-    assert approx_eq(delta3.x, 0.0, 0.001)
-    assert approx_eq(delta3.y, 0.0, 0.001)
+    assert input_approx_eq(delta3.x, 0.0, 0.001)
+    assert input_approx_eq(delta3.y, 0.0, 0.001)
 }
 
 test "gamepad deadzone clamping and normalization" {
@@ -105,21 +105,21 @@ test "gamepad deadzone clamping and normalization" {
     input_begin_frame(mut s)
 
     // Inside deadzone -> 0.0, raw preserved.
-    assert approx_eq(input_gamepad_axis_raw(s, 0, 0), 0.15, 0.001)
-    assert approx_eq(input_gamepad_axis(s, 0, 0), 0.0, 0.001)
+    assert input_approx_eq(input_gamepad_axis_raw(s, 0, 0), 0.15, 0.001)
+    assert input_approx_eq(input_gamepad_axis(s, 0, 0), 0.0, 0.001)
 
     // (0.6 - 0.2) / (1.0 - 0.2) = 0.5
-    assert approx_eq(input_gamepad_axis(s, 0, 1), 0.5, 0.001)
+    assert input_approx_eq(input_gamepad_axis(s, 0, 1), 0.5, 0.001)
 
     // Out-of-range raw values clamp to [-1.0, 1.0].
-    assert approx_eq(input_gamepad_axis(s, 0, 2), -1.0, 0.001)
-    assert approx_eq(input_gamepad_axis(s, 0, 3), 1.0, 0.001)
+    assert input_approx_eq(input_gamepad_axis(s, 0, 2), -1.0, 0.001)
+    assert input_approx_eq(input_gamepad_axis(s, 0, 3), 1.0, 0.001)
 
     // Gamepad button edge detection and out-of-bounds safety.
     assert input_gamepad_button_down(s, 0, 1)
     assert input_gamepad_button_pressed(s, 0, 1)
     assert !input_gamepad_button_down(s, 9, 1)
-    assert approx_eq(input_gamepad_axis(s, 9, 0), 0.0, 0.001)
+    assert input_approx_eq(input_gamepad_axis(s, 9, 0), 0.0, 0.001)
 }
 
 test "multi-frame edge invariants and clear" {
