@@ -1,0 +1,282 @@
+// Bone WP-11 Unit Tests — OpenGL 3.3+ & Vulkan 1.x Backends & Fallback Matrix
+
+test "gl state cache suppresses redundant switches across all slots" {
+    let cache = gl_state_cache_new()
+    assert cache.bound_program == 0
+    assert cache.bound_vao == 0
+    assert cache.bound_fbo == 0
+    assert cache.bound_texture == 0
+    assert cache.applied_switches == 0
+    assert cache.suppressed_switches == 0
+
+    // Binding 0 initially is a redundant switch
+    assert !gl_bind_program(mut cache, 0)
+    assert cache.suppressed_switches == 1
+    assert cache.applied_switches == 0
+
+    // Switching to distinct handles applies once and suppresses repeats
+    assert gl_bind_program(mut cache, 10)
+    assert !gl_bind_program(mut cache, 10)
+    assert gl_bind_vao(mut cache, 20)
+    assert !gl_bind_vao(mut cache, 20)
+    assert gl_bind_fbo(mut cache, 30)
+    assert !gl_bind_fbo(mut cache, 30)
+    assert gl_bind_texture(mut cache, 40)
+    assert !gl_bind_texture(mut cache, 40)
+
+    assert cache.bound_program == 10
+    assert cache.bound_vao == 20
+    assert cache.bound_fbo == 30
+    assert cache.bound_texture == 40
+    assert cache.applied_switches == 4
+    assert cache.suppressed_switches == 5
+
+    // Reset clears cached bindings and counters
+    gl_state_cache_reset(mut cache)
+    assert cache.bound_program == 0
+    assert cache.applied_switches == 0
+    assert cache.suppressed_switches == 0
+}
+
+test "gl shaders for Sprite2D and Mesh3DLambert are non-empty GLSL 330 core" {
+    let sprite = gl_sprite2d_program_desc()
+    let mesh = gl_mesh3d_lambert_program_desc()
+
+    assert sprite.kind == .Sprite2D
+    assert sprite.version_major == 3
+    assert sprite.version_minor == 3
+    assert gl_shader_program_non_empty(sprite)
+    assert sprite.vertex_src != ""
+    assert sprite.fragment_src != ""
+
+    assert mesh.kind == .Mesh3DLambert
+    assert mesh.version_major == 3
+    assert mesh.version_minor == 3
+    assert gl_shader_program_non_empty(mesh)
+    assert mesh.vertex_src != ""
+    assert mesh.fragment_src != ""
+}
+
+test "gl_try_init honors driver availability and force_init_failure" {
+    let cfg = renderer_config_default()
+
+    let ok_res = gl_try_init(cfg, true)
+    match (ok_res) {
+        .Ok(backend) => {
+            assert backend.initialized
+            assert backend.config.major_version == 3
+            assert backend.config.minor_version == 3
+            assert backend.config.core_profile
+            assert backend.stats.active_backend == .OpenGL
+            assert backend.stats.backend_name == "opengl-3.3"
+        }
+        .Err(_) => assert false
+    }
+
+    let no_driver = gl_try_init(cfg, false)
+    match (no_driver) {
+        .Ok(_) => assert false
+        .Err(err) => {
+            assert err.kind == .BackendInitFailed
+            assert bone_error_is_recoverable(err)
+        }
+    }
+
+    let forced_cfg = RendererConfig {
+        preferred: .OpenGL
+        allow_fallback: true
+        vsync: true
+        headless: false
+        width: 1280
+        height: 720
+        force_init_failure: true
+    }
+    let forced_res = gl_try_init(forced_cfg, true)
+    match (forced_res) {
+        .Ok(_) => assert false
+        .Err(err) => assert err.kind == .BackendInitFailed
+    }
+}
+
+test "vk backend config, descriptor layouts, and headless vs swapchain mode" {
+    let swap_cfg = renderer_config_default()
+    let swap_res = vk_try_init(swap_cfg, true)
+    match (swap_res) {
+        .Ok(vk) => {
+            assert vk.initialized
+            assert vk.config.frames_in_flight == VK_FRAMES_IN_FLIGHT
+            assert vk.config.frames_in_flight == 2
+            assert vk.config.descriptor_set_layout_count == 2
+            assert vk.global_layout.set_index == 0
+            assert vk.material_layout.set_index == 1
+            assert vk.global_layout.binding_count >= 1
+            assert vk.material_layout.binding_count >= 1
+            assert !vk_is_headless(vk)
+            assert vk.config.surface_mode == .Swapchain
+            assert !vk.swapchain_out_of_date
+            assert vk.stats.active_backend == .Vulkan
+            assert vk.stats.backend_name == "vulkan-1.x"
+        }
+        .Err(_) => assert false
+    }
+
+    let headless_cfg = RendererConfig {
+        preferred: .Vulkan
+        allow_fallback: true
+        vsync: false
+        headless: true
+        width: 640
+        height: 480
+        force_init_failure: false
+    }
+    let headless_res = vk_try_init(headless_cfg, true)
+    match (headless_res) {
+        .Ok(vk) => {
+            assert vk_is_headless(vk)
+            assert vk.config.surface_mode == .HeadlessImage
+            vk_request_resize(mut vk, 800, 600)
+            assert vk.config.width == 800
+            assert vk.config.height == 600
+            assert !vk.swapchain_out_of_date
+        }
+        .Err(_) => assert false
+    }
+}
+
+test "vk frame-in-flight cycling and swapchain out-of-date resize handling" {
+    let cfg = renderer_config_default()
+    let res = vk_try_init(cfg, true)
+    match (res) {
+        .Ok(vk) => {
+            assert vk.current_frame == 0
+            assert vk.frame_number == 0
+
+            assert vk_advance_frame(mut vk) == 1
+            assert vk.frame_number == 1
+            assert vk_advance_frame(mut vk) == 0
+            assert vk.frame_number == 2
+            assert vk_advance_frame(mut vk) == 1
+            assert vk.frame_number == 3
+
+            // Same size resize keeps swapchain valid
+            vk_request_resize(mut vk, cfg.width, cfg.height)
+            assert !vk.swapchain_out_of_date
+
+            // Dimension change marks swapchain out-of-date
+            vk_request_resize(mut vk, 1920, 1080)
+            assert vk.swapchain_out_of_date
+            assert vk.config.width == 1920
+            assert vk.config.height == 1080
+
+            // Recreating swapchain clears the out-of-date flag
+            assert vk_recreate_swapchain(mut vk)
+            assert !vk.swapchain_out_of_date
+
+            // Explicit mark out-of-date also flips the flag
+            vk_mark_out_of_date(mut vk)
+            assert vk.swapchain_out_of_date
+        }
+        .Err(_) => assert false
+    }
+
+    let unavailable = vk_try_init(cfg, false)
+    match (unavailable) {
+        .Ok(_) => assert false
+        .Err(err) => assert err.kind == .BackendInitFailed
+    }
+}
+
+test "full Vulkan -> OpenGL -> Software fallback matrix reports fallback_occurred" {
+    assert fallback_backend_after(.Vulkan) == .OpenGL
+    assert fallback_backend_after(.OpenGL) == .Software
+    assert fallback_backend_after(.Software) == .Software
+
+    let base_cfg = RendererConfig {
+        preferred: .Vulkan
+        allow_fallback: true
+        vsync: true
+        headless: false
+        width: 1280
+        height: 720
+        force_init_failure: false
+    }
+
+    // 1. Vulkan available -> active Vulkan, no fallback
+    let sel_vk = select_backend_with_availability(base_cfg, true, true)
+    assert sel_vk.requested == .Vulkan
+    assert sel_vk.active == .Vulkan
+    assert !sel_vk.fallback_occurred
+    assert sel_vk.fallback_reason == ""
+
+    // 2. Vulkan unavailable, OpenGL available -> fallback to OpenGL
+    let sel_gl = select_backend_with_availability(base_cfg, false, true)
+    assert sel_gl.requested == .Vulkan
+    assert sel_gl.active == .OpenGL
+    assert sel_gl.fallback_occurred
+    assert sel_gl.fallback_reason != ""
+
+    match (gl_try_init(base_cfg, true)) {
+        .Ok(gl) => {
+            gl_begin_frame_with_selection(mut gl, sel_gl)
+            assert gl.stats.active_backend == .OpenGL
+            assert gl.stats.fallback_occurred
+            assert gl.stats.fallback_reason != ""
+        }
+        .Err(_) => assert false
+    }
+
+    // 3. Both Vulkan and OpenGL unavailable -> fallback to Software
+    let sel_sw = select_backend_with_availability(base_cfg, false, false)
+    assert sel_sw.requested == .Vulkan
+    assert sel_sw.active == .Software
+    assert sel_sw.fallback_occurred
+    assert sel_sw.fallback_reason != ""
+
+    // 4. OpenGL preferred and unavailable -> fallback to Software
+    let gl_cfg = RendererConfig {
+        preferred: .OpenGL
+        allow_fallback: true
+        vsync: true
+        headless: false
+        width: 1280
+        height: 720
+        force_init_failure: false
+    }
+    let sel_gl_sw = select_backend_with_availability(gl_cfg, false, false)
+    assert sel_gl_sw.requested == .OpenGL
+    assert sel_gl_sw.active == .Software
+    assert sel_gl_sw.fallback_occurred
+    assert sel_gl_sw.fallback_reason != ""
+
+    // 5. Fallback disabled -> stays on requested backend with reason recorded
+    let strict_cfg = RendererConfig {
+        preferred: .Vulkan
+        allow_fallback: false
+        vsync: true
+        headless: false
+        width: 1280
+        height: 720
+        force_init_failure: false
+    }
+    let sel_strict = select_backend_with_availability(strict_cfg, false, true)
+    assert sel_strict.requested == .Vulkan
+    assert sel_strict.active == .Vulkan
+    assert !sel_strict.fallback_occurred
+    assert sel_strict.fallback_reason != ""
+
+    // 6. Forced init failure -> fallback directly to Software
+    let forced_cfg = RendererConfig {
+        preferred: .Vulkan
+        allow_fallback: true
+        vsync: true
+        headless: false
+        width: 1280
+        height: 720
+        force_init_failure: true
+    }
+    let sel_forced = select_backend_with_availability(forced_cfg, true, true)
+    assert sel_forced.requested == .Vulkan
+    assert sel_forced.active == .Software
+    assert sel_forced.fallback_occurred
+    assert sel_forced.fallback_reason != ""
+}
