@@ -67,3 +67,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **WP-35** (`feat/w8-final-docs`): Updated `docs/api/REFERENCE.md` and `docs/architecture/IMPLEMENTATION-STATUS.md`; removed remaining obsolete `.gitkeep` files in populated directories.
 - Verification: `blood check` ok, **191/191** tests passed, `blood lint` 0 errors / 0 warnings, `pong2d.main` and `arena3d.main` exit `0`.
 - **Tagged release:** `v0.1.0`.
+
+### Wave 9 — Zero Lint Findings & Linux C-ABI Catalog (`WP-36..WP-37`)
+- **WP-36** (`feat/w9-zero-advice`): Eliminated all 8 remaining `blood lint` advice notices (`large_copy_struct` removed from `Camera`/`PongState`/`RigidBody2D`/`RigidBody3D`; `bool_param_flag` grouped into `AudioPlaybackFlags`/`DisplayEnv`/`BackendAvailability`). Result: **`ok: 0 lint findings`**.
+- **WP-37** (`feat/w9-ffi-abi`): Added pure-Blood Linux C-ABI library catalog (`x11`, `wayland-client`, `egl`, `gl`, `vulkan`, `alsa`, `evdev`) with verified LP64 struct layout tests and `docs/guides/native-ffi.md`.
+- Verification: `blood check` ok, **197/197** tests passed, **`ok: 0 lint findings`**, `pong2d.main` and `arena3d.main` exit `0`.
