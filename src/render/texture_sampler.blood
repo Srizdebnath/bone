@@ -1,0 +1,230 @@
+// Bone Render — Mipmap Generator & RGBA8 Texture Sampler (FR-AST-007, Appendix D Q3)
+// Provides deterministic 2x2 box-filter RGBA8 mipmap generation down to 1x1 and
+// bounds-safe nearest/bilinear texture sampling with configurable wrap modes.
+
+/// Texture magnification/minification filter mode.
+@derive(Copy, Eq)
+pub enum TexFilterMode {
+    Nearest
+    Bilinear
+}
+
+/// Texture coordinate wrap mode applied before texel lookup.
+@derive(Copy, Eq)
+pub enum TexWrapMode {
+    ClampToEdge
+    Repeat
+    MirroredRepeat
+}
+
+/// Returns the floor of a finite f32 value as f32.
+fn tex_floor_f32(v: f32) -> f32 {
+    if (v != v) {
+        return 0.0
+    }
+    let i: i64 = v.to_i64()
+    let f: f32 = i.to_f32()
+    if (v < f) {
+        f - 1.0
+    } else {
+        f
+    }
+}
+
+/// Clamps a float value to [lo, hi], returning lo on NaN.
+fn tex_clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if (v != v || v < lo) {
+        lo
+    } else if (v > hi) {
+        hi
+    } else {
+        v
+    }
+}
+
+/// Linearly interpolates between a and b by factor t.
+fn tex_lerp_f32(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+/// Linearly interpolates two Color4 values component-wise by factor t.
+fn tex_lerp_color(c0: Color4, c1: Color4, t: f32) -> Color4 {
+    color4(
+        tex_lerp_f32(c0.r, c1.r, t),
+        tex_lerp_f32(c0.g, c1.g, t),
+        tex_lerp_f32(c0.b, c1.b, t),
+        tex_lerp_f32(c0.a, c1.a, t)
+    )
+}
+
+/// Wraps a normalized texture coordinate into [0.0, 1.0] according to mode.
+pub fn tex_wrap_coord(coord: f32, mode: TexWrapMode) -> f32 {
+    if (coord != coord) {
+        return 0.0
+    }
+    match (mode) {
+        .ClampToEdge => tex_clamp_f32(coord, 0.0, 1.0)
+        .Repeat => {
+            let r: f32 = coord - tex_floor_f32(coord)
+            if (r >= 1.0 || r < 0.0) {
+                0.0
+            } else {
+                r
+            }
+        }
+        .MirroredRepeat => {
+            let p: f32 = coord - 2.0 * tex_floor_f32(coord * 0.5)
+            let mirrored: f32 = if (p > 1.0) { 2.0 - p } else { p }
+            tex_clamp_f32(mirrored, 0.0, 1.0)
+        }
+    }
+}
+
+/// Computes a single 2x2 box-filtered RGBA8 mip level from a source RGBA8 buffer.
+fn tex_downsample_rgba8(src_pixels: Vec<u8>, src_w: u32, src_h: u32) -> MipLevel {
+    let dst_w: u32 = if (src_w > 1) { src_w / 2 } else { 1 }
+    let dst_h: u32 = if (src_h > 1) { src_h / 2 } else { 1 }
+    let dst_len: u64 = dst_w.to_u64() * dst_h.to_u64() * 4
+    let dst_pixels: Vec<u8> = Vec.filled(dst_len, 0)
+
+    let sw: u64 = src_w.to_u64()
+    for dy in 0..dst_h {
+        let sy0: u32 = dy * 2
+        let sy1: u32 = if (sy0 + 1 < src_h) { sy0 + 1 } else { sy0 }
+        let row0: u64 = sy0.to_u64() * sw
+        let row1: u64 = sy1.to_u64() * sw
+        for dx in 0..dst_w {
+            let sx0: u32 = dx * 2
+            let sx1: u32 = if (sx0 + 1 < src_w) { sx0 + 1 } else { sx0 }
+
+            let i00: u64 = (row0 + sx0.to_u64()) * 4
+            let i10: u64 = (row0 + sx1.to_u64()) * 4
+            let i01: u64 = (row1 + sx0.to_u64()) * 4
+            let i11: u64 = (row1 + sx1.to_u64()) * 4
+
+            let di: u64 = (dy.to_u64() * dst_w.to_u64() + dx.to_u64()) * 4
+            for ch in 0..4 {
+                let sum: u32 = src_pixels[i00 + ch].to_u32()
+                    + src_pixels[i10 + ch].to_u32()
+                    + src_pixels[i01 + ch].to_u32()
+                    + src_pixels[i11 + ch].to_u32()
+                dst_pixels[di + ch] = ((sum + 2) / 4).to_u8()
+            }
+        }
+    }
+
+    MipLevel {
+        width: dst_w
+        height: dst_h
+        pixels: dst_pixels
+    }
+}
+
+/// Generates a 2x2 box-filter RGBA8 mipmap chain down to 1x1 into tex.mipmaps.
+/// Returns the number of generated mip levels (excluding the base level 0 in tex.pixels).
+pub fn tex_generate_mipmaps(mut tex: TextureData) -> u32 {
+    tex.mipmaps = []
+    if (tex.width == 0 || tex.height == 0) {
+        return 0
+    }
+    let expected: u64 = tex.width.to_u64() * tex.height.to_u64() * 4
+    if (tex.pixels.len() < expected) {
+        return 0
+    }
+    if (tex.width == 1 && tex.height == 1) {
+        tex.generate_mipmaps = true
+        return 0
+    }
+
+    let first_mip: MipLevel = tex_downsample_rgba8(tex.pixels, tex.width, tex.height)
+    let cur_w: u32 = first_mip.width
+    let cur_h: u32 = first_mip.height
+    tex.mipmaps.push(first_mip)
+
+    let count: u32 = 1
+    while (cur_w > 1 || cur_h > 1) {
+        let prev_idx: u64 = (count - 1).to_u64()
+        let next_mip: MipLevel = tex_downsample_rgba8(
+            tex.mipmaps[prev_idx].pixels,
+            cur_w,
+            cur_h
+        )
+        cur_w = next_mip.width
+        cur_h = next_mip.height
+        tex.mipmaps.push(next_mip)
+        count = count + 1
+    }
+
+    tex.generate_mipmaps = true
+    count
+}
+
+/// Reads a single RGBA8 texel as normalized Color4 with bounds clamping.
+fn tex_read_texel(tex: TextureData, x: u32, y: u32) -> Color4 {
+    if (tex.width == 0 || tex.height == 0) {
+        return color4(0.0, 0.0, 0.0, 0.0)
+    }
+    let cx: u32 = if (x >= tex.width) { tex.width - 1 } else { x }
+    let cy: u32 = if (y >= tex.height) { tex.height - 1 } else { y }
+    let idx: u64 = (cy.to_u64() * tex.width.to_u64() + cx.to_u64()) * 4
+    if (idx + 3 >= tex.pixels.len()) {
+        return color4(0.0, 0.0, 0.0, 0.0)
+    }
+    let inv: f32 = 1.0 / 255.0
+    color4(
+        tex.pixels[idx].to_f32() * inv,
+        tex.pixels[idx + 1].to_f32() * inv,
+        tex.pixels[idx + 2].to_f32() * inv,
+        tex.pixels[idx + 3].to_f32() * inv
+    )
+}
+
+/// Samples an RGBA8 texture at normalized coordinates (u, v) with filter and wrap modes.
+/// Returns transparent black (0, 0, 0, 0) for zero-sized or truncated textures.
+pub fn tex_sample_rgba8(
+    tex: TextureData,
+    u: f32,
+    v: f32,
+    filter: TexFilterMode,
+    wrap: TexWrapMode
+) -> Color4 {
+    if (tex.width == 0 || tex.height == 0) {
+        return color4(0.0, 0.0, 0.0, 0.0)
+    }
+    let expected: u64 = tex.width.to_u64() * tex.height.to_u64() * 4
+    if (tex.pixels.len() < expected) {
+        return color4(0.0, 0.0, 0.0, 0.0)
+    }
+
+    let wu: f32 = tex_wrap_coord(u, wrap)
+    let wv: f32 = tex_wrap_coord(v, wrap)
+    let max_x: f32 = (tex.width - 1).to_f32()
+    let max_y: f32 = (tex.height - 1).to_f32()
+    let fx: f32 = tex_clamp_f32(wu * max_x, 0.0, max_x)
+    let fy: f32 = tex_clamp_f32(wv * max_y, 0.0, max_y)
+
+    match (filter) {
+        .Nearest => {
+            let nx: u32 = (fx + 0.5).to_u32()
+            let ny: u32 = (fy + 0.5).to_u32()
+            tex_read_texel(tex, nx, ny)
+        }
+        .Bilinear => {
+            let x0: u32 = fx.to_u32()
+            let y0: u32 = fy.to_u32()
+            let x1: u32 = if (x0 + 1 < tex.width) { x0 + 1 } else { x0 }
+            let y1: u32 = if (y0 + 1 < tex.height) { y0 + 1 } else { y0 }
+            let tx: f32 = fx - x0.to_f32()
+            let ty: f32 = fy - y0.to_f32()
+
+            let c00: Color4 = tex_read_texel(tex, x0, y0)
+            let c10: Color4 = tex_read_texel(tex, x1, y0)
+            let c01: Color4 = tex_read_texel(tex, x0, y1)
+            let c11: Color4 = tex_read_texel(tex, x1, y1)
+
+            let top: Color4 = tex_lerp_color(c00, c10, tx)
+            let bottom: Color4 = tex_lerp_color(c01, c11, tx)
+            tex_lerp_color(top, bottom, ty)
+        }
+    }
+}
