@@ -1,11 +1,11 @@
 // Bone WP-6 Unit Tests — Audio Mixer, Spatialization & Recording Sink (FR-AUD-001..006)
 
-fn abs_f32(x: f32) -> f32 {
+fn audio_abs_f32(x: f32) -> f32 {
     if (x < 0.0) { -x } else { x }
 }
 
-fn approx_eq(a: f32, b: f32, eps: f32) -> bool {
-    abs_f32(a - b) <= eps
+fn audio_approx_eq(a: f32, b: f32, eps: f32) -> bool {
+    audio_abs_f32(a - b) <= eps
 }
 
 test "audio source play pause stop and play_on_awake transitions" {
@@ -53,8 +53,8 @@ test "master mute and 2d volume scaling" {
     audio_source_play(mut src)
     audio_mixer_set_master_volume(mut mixer, 0.8)
     let g = audio_compute_source_gains(mixer, src)
-    assert approx_eq(g.left, 0.4, 0.0001)
-    assert approx_eq(g.right, 0.4, 0.0001)
+    assert audio_approx_eq(g.left, 0.4, 0.0001)
+    assert audio_approx_eq(g.right, 0.4, 0.0001)
 
     audio_mixer_set_muted(mut mixer, true)
     let mg = audio_compute_source_gains(mixer, src)
@@ -63,8 +63,8 @@ test "master mute and 2d volume scaling" {
 
     audio_mixer_set_muted(mut mixer, false)
     let ug = audio_compute_source_gains(mixer, src)
-    assert approx_eq(ug.left, 0.4, 0.0001)
-    assert approx_eq(ug.right, 0.4, 0.0001)
+    assert audio_approx_eq(ug.left, 0.4, 0.0001)
+    assert audio_approx_eq(ug.right, 0.4, 0.0001)
 }
 
 test "3d distance attenuation monotonicity" {
@@ -87,7 +87,7 @@ test "3d distance attenuation monotonicity" {
     assert a4 > a5
     assert a5 == 0.0
     assert a6 == 0.0
-    assert approx_eq(a3, 0.5, 0.0001)
+    assert audio_approx_eq(a3, 0.5, 0.0001)
 }
 
 test "stereo pan left right sign symmetry" {
@@ -99,17 +99,17 @@ test "stereo pan left right sign symmetry" {
     let pan_diag_left = audio_stereo_pan(listener, vec3(-3.0, 0.0, -4.0))
     let pan_diag_right = audio_stereo_pan(listener, vec3(3.0, 0.0, -4.0))
 
-    assert approx_eq(pan_center, 0.0, 0.0001)
-    assert approx_eq(pan_left, -1.0, 0.001)
-    assert approx_eq(pan_right, 1.0, 0.001)
-    assert approx_eq(pan_diag_left, -pan_diag_right, 0.001)
+    assert audio_approx_eq(pan_center, 0.0, 0.0001)
+    assert audio_approx_eq(pan_left, -1.0, 0.001)
+    assert audio_approx_eq(pan_right, 1.0, 0.001)
+    assert audio_approx_eq(pan_diag_left, -pan_diag_right, 0.001)
     assert pan_diag_left < 0.0
     assert pan_diag_right > 0.0
 
     let gl = audio_pan_gains(pan_diag_left)
     let gr = audio_pan_gains(pan_diag_right)
-    assert approx_eq(gl.left, gr.right, 0.001)
-    assert approx_eq(gl.right, gr.left, 0.001)
+    assert audio_approx_eq(gl.left, gr.right, 0.001)
+    assert audio_approx_eq(gl.right, gr.left, 0.001)
 }
 
 test "output clamping and recording audio output sink" {
