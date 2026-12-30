@@ -1,0 +1,259 @@
+// Bone Render — 2D Sprite Quad Batcher (FR-REN-006, FR-REN-010)
+// Reuses SpriteInstance, SpriteRenderer, sprite_renderer_sort, Color4, Rect, Vec2.
+//
+// NOTE: SpriteInstance in src/render/sprite.blood does not carry texture_id,
+// flip_x, or flip_y fields. b2d_build_batches() uses texture_id = 0 and no flip,
+// while b2d_build_item_batches() accepts B2dSpriteItem records carrying explicit
+// texture_id and flip metadata alongside SpriteInstance.
+
+pub const B2D_DEFAULT_MAX_QUADS: u32 = 1024
+pub const B2D_VERTS_PER_QUAD: u32 = 4
+pub const B2D_INDICES_PER_QUAD: u32 = 6
+
+/// Interleaved 2D quad vertex (position, UV, RGBA tint).
+@derive(Copy, Eq)
+pub struct B2dVertex {
+    pub x: f32
+    pub y: f32
+    pub z: f32
+    pub u: f32
+    pub v: f32
+    pub r: f32
+    pub g: f32
+    pub b: f32
+    pub a: f32
+}
+
+/// Contiguous indexed draw call sharing a single texture binding.
+@derive(Copy, Eq)
+pub struct B2dDrawBatch {
+    pub texture_id: u32
+    pub index_offset: u32
+    pub index_count: u32
+}
+
+/// Output buffers and draw-call metadata produced by the 2D batcher.
+pub struct B2dBatchResult {
+    pub vertices: Vec<B2dVertex>
+    pub indices: Vec<u32>
+    pub batches: Vec<B2dDrawBatch>
+    pub draw_calls: u32
+    pub quad_count: u32
+}
+
+/// Pairs a SpriteInstance with per-sprite texture and UV flip metadata.
+@derive(Eq)
+pub struct B2dSpriteItem {
+    pub sprite: SpriteInstance
+    pub texture_id: u32
+    pub flip_x: bool
+    pub flip_y: bool
+}
+
+/// Creates an empty batch result with zero vertices, indices, and draw calls.
+pub fn b2d_batch_result_empty() -> B2dBatchResult {
+    B2dBatchResult {
+        vertices: []
+        indices: []
+        batches: []
+        draw_calls: 0
+        quad_count: 0
+    }
+}
+
+/// Constructs a B2dSpriteItem wrapping a SpriteInstance with texture and flip flags.
+pub fn b2d_sprite_item(sprite: SpriteInstance, texture_id: u32) -> B2dSpriteItem {
+    B2dSpriteItem {
+        sprite: sprite
+        texture_id: texture_id
+        flip_x: false
+        flip_y: false
+    }
+}
+
+/// Returns a copy of the sprite item with horizontal UV flip enabled.
+pub fn b2d_sprite_item_with_flip_x(item: B2dSpriteItem) -> B2dSpriteItem {
+    B2dSpriteItem {
+        sprite: item.sprite
+        texture_id: item.texture_id
+        flip_x: true
+        flip_y: item.flip_y
+    }
+}
+
+/// Returns a copy of the sprite item with vertical UV flip enabled.
+pub fn b2d_sprite_item_with_flip_y(item: B2dSpriteItem) -> B2dSpriteItem {
+    B2dSpriteItem {
+        sprite: item.sprite
+        texture_id: item.texture_id
+        flip_x: item.flip_x
+        flip_y: true
+    }
+}
+
+fn b2d_effective_max_quads(max_quads_per_batch: u32) -> u32 {
+    if (max_quads_per_batch == 0) {
+        return B2D_DEFAULT_MAX_QUADS
+    }
+    max_quads_per_batch
+}
+
+fn b2d_item_less(a: B2dSpriteItem, b: B2dSpriteItem) -> bool {
+    let cmp = sprite_sort_key_cmp(a.sprite.sort_key, b.sprite.sort_key)
+    if (cmp < 0) {
+        return true
+    }
+    if (cmp > 0) {
+        return false
+    }
+    a.texture_id < b.texture_id
+}
+
+fn b2d_item_clone(item: B2dSpriteItem) -> B2dSpriteItem {
+    B2dSpriteItem {
+        sprite: item.sprite
+        texture_id: item.texture_id
+        flip_x: item.flip_x
+        flip_y: item.flip_y
+    }
+}
+
+fn b2d_sort_items(mut items: Vec<B2dSpriteItem>) {
+    let n = items.len()
+    let i: u64 = 1
+    while (i < n) {
+        let key_item = b2d_item_clone(items[i])
+        let j = i
+        while (j > 0 && b2d_item_less(key_item, items[j - 1])) {
+            items[j] = b2d_item_clone(items[j - 1])
+            j -= 1
+        }
+        items[j] = key_item
+        i += 1
+    }
+}
+
+fn b2d_emit_quad(mut result: B2dBatchResult, item: B2dSpriteItem) {
+    let s = item.sprite
+    let base = result.vertices.len().to_u32()
+
+    let x0 = s.pos.x
+    let y0 = s.pos.y
+    let x1 = s.pos.x + s.size.x
+    let y1 = s.pos.y + s.size.y
+    let z = s.sort_key.depth
+
+    let u0 = s.uv.x
+    let u1 = s.uv.x + s.uv.w
+    if (item.flip_x) {
+        let tmp_u = u0
+        u0 = u1
+        u1 = tmp_u
+    }
+
+    let v0 = s.uv.y
+    let v1 = s.uv.y + s.uv.h
+    if (item.flip_y) {
+        let tmp_v = v0
+        v0 = v1
+        v1 = tmp_v
+    }
+
+    let r = s.color.r
+    let g = s.color.g
+    let b = s.color.b
+    let a = s.color.a
+
+    result.vertices.push(B2dVertex { x: x0, y: y0, z: z, u: u0, v: v0, r: r, g: g, b: b, a: a })
+    result.vertices.push(B2dVertex { x: x1, y: y0, z: z, u: u1, v: v0, r: r, g: g, b: b, a: a })
+    result.vertices.push(B2dVertex { x: x1, y: y1, z: z, u: u1, v: v1, r: r, g: g, b: b, a: a })
+    result.vertices.push(B2dVertex { x: x0, y: y1, z: z, u: u0, v: v1, r: r, g: g, b: b, a: a })
+
+    result.indices.push(base + 0)
+    result.indices.push(base + 1)
+    result.indices.push(base + 2)
+    result.indices.push(base + 0)
+    result.indices.push(base + 2)
+    result.indices.push(base + 3)
+}
+
+fn b2d_coalesce_sorted(items: Vec<B2dSpriteItem>, max_quads_per_batch: u32) -> B2dBatchResult {
+    let result = b2d_batch_result_empty()
+    let count = items.len()
+    if (count == 0) {
+        return result
+    }
+
+    let limit = b2d_effective_max_quads(max_quads_per_batch)
+    let has_batch = false
+    let batch_tex: u32 = 0
+    let batch_offset: u32 = 0
+    let batch_quads: u32 = 0
+
+    let i: u64 = 0
+    while (i < count) {
+        let item = items[i]
+        if (has_batch && (item.texture_id != batch_tex || batch_quads >= limit)) {
+            result.batches.push(B2dDrawBatch {
+                texture_id: batch_tex
+                index_offset: batch_offset
+                index_count: batch_quads * B2D_INDICES_PER_QUAD
+            })
+            has_batch = false
+        }
+        if (!has_batch) {
+            batch_tex = item.texture_id
+            batch_offset = result.indices.len().to_u32()
+            batch_quads = 0
+            has_batch = true
+        }
+        b2d_emit_quad(mut result, item)
+        batch_quads += 1
+        result.quad_count += 1
+        i += 1
+    }
+
+    if (has_batch) {
+        result.batches.push(B2dDrawBatch {
+            texture_id: batch_tex
+            index_offset: batch_offset
+            index_count: batch_quads * B2D_INDICES_PER_QUAD
+        })
+    }
+
+    result.draw_calls = result.batches.len().to_u32()
+    result
+}
+
+/// Builds deterministic draw batches from a SpriteRenderer sorted via sprite_renderer_sort.
+/// Uses texture_id 0 because SpriteInstance does not carry a texture_id field.
+pub fn b2d_build_batches(renderer: SpriteRenderer, max_quads_per_batch: u32) -> B2dBatchResult {
+    let sr = sprite_renderer_new()
+    let n = renderer.sprites.len()
+    let i: u64 = 0
+    while (i < n) {
+        sprite_renderer_push(mut sr, renderer.sprites[i])
+        i += 1
+    }
+    sprite_renderer_sort(mut sr)
+
+    let items: Vec<B2dSpriteItem> = []
+    let j: u64 = 0
+    while (j < sr.sprites.len()) {
+        items.push(b2d_sprite_item(sr.sprites[j], 0))
+        j += 1
+    }
+    b2d_coalesce_sorted(items, max_quads_per_batch)
+}
+
+/// Builds deterministic draw batches from B2dSpriteItem entries with explicit texture_id and flips.
+pub fn b2d_build_item_batches(items: Vec<B2dSpriteItem>, max_quads_per_batch: u32) -> B2dBatchResult {
+    let sorted: Vec<B2dSpriteItem> = []
+    let i: u64 = 0
+    while (i < items.len()) {
+        sorted.push(b2d_item_clone(items[i]))
+        i += 1
+    }
+    b2d_sort_items(mut sorted)
+    b2d_coalesce_sorted(sorted, max_quads_per_batch)
+}

@@ -1,0 +1,165 @@
+// Bone WP-30 Unit Tests — 2D Sprite Quad Batcher (FR-REN-006, FR-REN-010)
+
+fn b2d_test_approx_eq(a: f32, b: f32, eps: f32) -> bool {
+    let diff = a - b
+    diff > -eps && diff < eps
+}
+
+fn b2d_test_sprite(x: f32, y: f32, w: f32, h: f32, layer: i32, depth: f32, draw_order: u32, entity_id: u32) -> SpriteInstance {
+    sprite_instance_new(
+        vec2(x, y),
+        vec2(w, h),
+        rect(0.25, 0.5, 0.5, 0.25),
+        color4(0.8, 0.4, 0.2, 1.0),
+        sprite_sort_key_new(layer, depth, draw_order, entity_id)
+    )
+}
+
+test "b2d empty renderer produces zero batches and empty buffers" {
+    let sr = sprite_renderer_new()
+    let res = b2d_build_batches(sr, 64)
+    assert res.vertices.len() == 0
+    assert res.indices.len() == 0
+    assert res.batches.len() == 0
+    assert res.draw_calls == 0
+    assert res.quad_count == 0
+}
+
+test "b2d three same-texture sprites coalesce into one draw call" {
+    let sr = sprite_renderer_new()
+    sprite_renderer_push(mut sr, b2d_test_sprite(0.0, 0.0, 16.0, 16.0, 0, 1.0, 0, 1))
+    sprite_renderer_push(mut sr, b2d_test_sprite(20.0, 0.0, 16.0, 16.0, 0, 2.0, 0, 2))
+    sprite_renderer_push(mut sr, b2d_test_sprite(40.0, 0.0, 16.0, 16.0, 0, 3.0, 0, 3))
+
+    let res = b2d_build_batches(sr, 16)
+    assert res.draw_calls == 1
+    assert res.quad_count == 3
+    assert res.vertices.len() == 12
+    assert res.indices.len() == 18
+    assert res.batches.len() == 1
+    assert res.batches[0].texture_id == 0
+    assert res.batches[0].index_offset == 0
+    assert res.batches[0].index_count == 18
+
+    // First quad vertices and indices honor pos, size, uv, color, and depth.
+    assert b2d_test_approx_eq(res.vertices[0].x, 0.0, 0.001)
+    assert b2d_test_approx_eq(res.vertices[0].y, 0.0, 0.001)
+    assert b2d_test_approx_eq(res.vertices[0].z, 1.0, 0.001)
+    assert b2d_test_approx_eq(res.vertices[0].u, 0.25, 0.001)
+    assert b2d_test_approx_eq(res.vertices[0].v, 0.5, 0.001)
+    assert b2d_test_approx_eq(res.vertices[2].x, 16.0, 0.001)
+    assert b2d_test_approx_eq(res.vertices[2].y, 16.0, 0.001)
+    assert b2d_test_approx_eq(res.vertices[2].u, 0.75, 0.001)
+    assert b2d_test_approx_eq(res.vertices[2].v, 0.75, 0.001)
+    assert b2d_test_approx_eq(res.vertices[0].r, 0.8, 0.001)
+    assert b2d_test_approx_eq(res.vertices[0].g, 0.4, 0.001)
+    assert b2d_test_approx_eq(res.vertices[0].b, 0.2, 0.001)
+    assert b2d_test_approx_eq(res.vertices[0].a, 1.0, 0.001)
+
+    // Second quad index offset references base vertex 4.
+    assert res.indices[6] == 4
+    assert res.indices[7] == 5
+    assert res.indices[8] == 6
+    assert res.indices[9] == 4
+    assert res.indices[10] == 6
+    assert res.indices[11] == 7
+}
+
+test "b2d texture switch splits into separate draw calls" {
+    let items: Vec<B2dSpriteItem> = []
+    items.push(b2d_sprite_item(b2d_test_sprite(0.0, 0.0, 8.0, 8.0, 0, 1.0, 0, 1), 10))
+    items.push(b2d_sprite_item(b2d_test_sprite(8.0, 0.0, 8.0, 8.0, 0, 2.0, 0, 2), 10))
+    items.push(b2d_sprite_item(b2d_test_sprite(16.0, 0.0, 8.0, 8.0, 0, 3.0, 0, 3), 20))
+    items.push(b2d_sprite_item(b2d_test_sprite(24.0, 0.0, 8.0, 8.0, 0, 4.0, 0, 4), 10))
+
+    let res = b2d_build_item_batches(items, 16)
+    assert res.quad_count == 4
+    assert res.vertices.len() == 16
+    assert res.indices.len() == 24
+    assert res.draw_calls == 3
+
+    assert res.batches[0].texture_id == 10
+    assert res.batches[0].index_offset == 0
+    assert res.batches[0].index_count == 12
+
+    assert res.batches[1].texture_id == 20
+    assert res.batches[1].index_offset == 12
+    assert res.batches[1].index_count == 6
+
+    assert res.batches[2].texture_id == 10
+    assert res.batches[2].index_offset == 18
+    assert res.batches[2].index_count == 6
+}
+
+test "b2d max_quads_per_batch overflow flushes into multiple batches" {
+    let sr = sprite_renderer_new()
+    sprite_renderer_push(mut sr, b2d_test_sprite(0.0, 0.0, 10.0, 10.0, 0, 0.0, 0, 1))
+    sprite_renderer_push(mut sr, b2d_test_sprite(10.0, 0.0, 10.0, 10.0, 0, 0.0, 1, 2))
+    sprite_renderer_push(mut sr, b2d_test_sprite(20.0, 0.0, 10.0, 10.0, 0, 0.0, 2, 3))
+    sprite_renderer_push(mut sr, b2d_test_sprite(30.0, 0.0, 10.0, 10.0, 0, 0.0, 3, 4))
+    sprite_renderer_push(mut sr, b2d_test_sprite(40.0, 0.0, 10.0, 10.0, 0, 0.0, 4, 5))
+
+    let res = b2d_build_batches(sr, 2)
+    assert res.quad_count == 5
+    assert res.draw_calls == 3
+    assert res.batches[0].index_offset == 0
+    assert res.batches[0].index_count == 12
+    assert res.batches[1].index_offset == 12
+    assert res.batches[1].index_count == 12
+    assert res.batches[2].index_offset == 24
+    assert res.batches[2].index_count == 6
+}
+
+test "b2d flip_x and flip_y swap vertex UV coordinates" {
+    let base = b2d_sprite_item(b2d_test_sprite(0.0, 0.0, 10.0, 10.0, 0, 0.0, 0, 1), 7)
+    let flipped = b2d_sprite_item_with_flip_y(b2d_sprite_item_with_flip_x(base))
+    let items: Vec<B2dSpriteItem> = [flipped]
+
+    let res = b2d_build_item_batches(items, 8)
+    assert res.quad_count == 1
+    assert res.draw_calls == 1
+    assert b2d_test_approx_eq(res.vertices[0].u, 0.75, 0.001)
+    assert b2d_test_approx_eq(res.vertices[0].v, 0.75, 0.001)
+    assert b2d_test_approx_eq(res.vertices[2].u, 0.25, 0.001)
+    assert b2d_test_approx_eq(res.vertices[2].v, 0.5, 0.001)
+}
+
+test "b2d batch ordering is deterministic across input permutations" {
+    let a = b2d_sprite_item(b2d_test_sprite(0.0, 0.0, 8.0, 8.0, 0, 1.0, 0, 1), 1)
+    let b = b2d_sprite_item(b2d_test_sprite(10.0, 0.0, 8.0, 8.0, 0, 2.0, 0, 2), 2)
+    let c = b2d_sprite_item(b2d_test_sprite(20.0, 0.0, 8.0, 8.0, 0, 2.0, 1, 3), 2)
+    let d = b2d_sprite_item(b2d_test_sprite(30.0, 0.0, 8.0, 8.0, 1, 0.0, 0, 4), 3)
+
+    let perm1: Vec<B2dSpriteItem> = [
+        b2d_item_clone(a), b2d_item_clone(b), b2d_item_clone(c), b2d_item_clone(d)
+    ]
+    let perm2: Vec<B2dSpriteItem> = [
+        b2d_item_clone(d), b2d_item_clone(c), b2d_item_clone(a), b2d_item_clone(b)
+    ]
+    let perm3: Vec<B2dSpriteItem> = [
+        b2d_item_clone(b), b2d_item_clone(d), b2d_item_clone(c), b2d_item_clone(a)
+    ]
+
+    let r1 = b2d_build_item_batches(perm1, 8)
+    let r2 = b2d_build_item_batches(perm2, 8)
+    let r3 = b2d_build_item_batches(perm3, 8)
+
+    assert r1.draw_calls == r2.draw_calls
+    assert r1.draw_calls == r3.draw_calls
+    assert r1.vertices.len() == r2.vertices.len()
+    assert r1.vertices.len() == r3.vertices.len()
+
+    let bi: u64 = 0
+    while (bi < r1.batches.len()) {
+        assert r1.batches[bi] == r2.batches[bi]
+        assert r1.batches[bi] == r3.batches[bi]
+        bi += 1
+    }
+
+    let vi: u64 = 0
+    while (vi < r1.vertices.len()) {
+        assert r1.vertices[vi] == r2.vertices[vi]
+        assert r1.vertices[vi] == r3.vertices[vi]
+        vi += 1
+    }
+}
