@@ -1,0 +1,6 @@
+// Bone 2D Sample Game — pong2d (M4 acceptance target, FR-TOL-002)
+namespace pong2d
+
+pub fn main() -> u8 {
+    0
+}

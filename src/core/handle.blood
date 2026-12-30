@@ -1,0 +1,95 @@
+// Bone Core — Generational Handle Types (ADR-001 §3)
+// Eliminates reference cycles and GC pauses with compile-time ownership safety.
+
+/// Identifies a loaded scene inside SceneManager.
+@derive(Copy, Eq, Hash)
+pub struct SceneId {
+    pub raw: u16
+}
+
+pub fn scene_id_new(raw: u16) -> SceneId {
+    SceneId { raw: raw }
+}
+
+pub fn scene_id_invalid() -> SceneId {
+    SceneId { raw: 65535 }
+}
+
+pub fn scene_id_is_valid(id: SceneId) -> bool {
+    id.raw != 65535
+}
+
+/// Generational handle into a Scene's contiguous SlotMap arena.
+@derive(Copy, Eq, Hash)
+pub struct Handle {
+    pub scene_id: u16
+    pub index: u32
+    pub generation: u32
+}
+
+pub fn handle_new(scene_id: u16, index: u32, generation: u32) -> Handle {
+    Handle {
+        scene_id: scene_id
+        index: index
+        generation: generation
+    }
+}
+
+pub fn handle_invalid() -> Handle {
+    Handle {
+        scene_id: 65535
+        index: 4294967295
+        generation: 0
+    }
+}
+
+pub fn handle_is_valid(h: Handle) -> bool {
+    h.scene_id != 65535 && h.index != 4294967295 && h.generation != 0
+}
+
+pub fn handle_same_slot(a: Handle, b: Handle) -> bool {
+    a.scene_id == b.scene_id && a.index == b.index && a.generation == b.generation
+}
+
+/// Canonical unordered pair key for deterministic physics event diffing.
+@derive(Copy, Eq, Hash)
+pub struct PairKey {
+    pub a: u32
+    pub b: u32
+}
+
+pub fn pair_key_canonical(x: u32, y: u32) -> PairKey {
+    if (x <= y) {
+        PairKey { a: x, b: y }
+    } else {
+        PairKey { a: y, b: x }
+    }
+}
+
+/// Opaque generational handle for RHI GPU/software resources.
+@derive(Copy, Eq, Hash)
+pub struct GpuHandle {
+    pub backend_id: u8
+    pub index: u32
+    pub generation: u32
+}
+
+pub fn gpu_handle_new(backend_id: u8, index: u32, generation: u32) -> GpuHandle {
+    GpuHandle {
+        backend_id: backend_id
+        index: index
+        generation: generation
+    }
+}
+
+pub fn gpu_handle_invalid() -> GpuHandle {
+    GpuHandle {
+        backend_id: 255
+        index: 4294967295
+        generation: 0
+    }
+}
+
+pub fn gpu_handle_is_valid(h: GpuHandle) -> bool {
+    h.backend_id != 255 && h.index != 4294967295 && h.generation != 0
+}

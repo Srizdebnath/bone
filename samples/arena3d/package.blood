@@ -1,0 +1,7 @@
+Package {
+    name: "arena3d"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "bone", source: .Path { path: "../.." } }
+    ]
+}

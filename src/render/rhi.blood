@@ -1,0 +1,180 @@
+// Bone Render — Pluggable RHI Interface & Contracts (FR-REN-001..010, ADR-001 §6.1)
+
+/// Supported renderer backends (FR-REN-002..005).
+@derive(Copy, Eq)
+pub enum BackendKind {
+    Vulkan
+    OpenGL
+    Software
+    NullSimOnly
+}
+
+pub fn backend_kind_name(kind: BackendKind) -> str {
+    match (kind) {
+        .Vulkan => "vulkan-1.x"
+        .OpenGL => "opengl-3.3"
+        .Software => "software"
+        .NullSimOnly => "null-sim-only"
+    }
+}
+
+@derive(Copy, Eq)
+pub struct RendererConfig {
+    pub preferred: BackendKind
+    pub allow_fallback: bool
+    pub vsync: bool
+    pub headless: bool
+    pub width: u32
+    pub height: u32
+    pub force_init_failure: bool
+}
+
+pub fn renderer_config_default() -> RendererConfig {
+    RendererConfig {
+        preferred: .Vulkan
+        allow_fallback: true
+        vsync: true
+        headless: false
+        width: 1280
+        height: 720
+        force_init_failure: false
+    }
+}
+
+pub fn renderer_config_headless_software(width: u32, height: u32) -> RendererConfig {
+    RendererConfig {
+        preferred: .Software
+        allow_fallback: true
+        vsync: false
+        headless: true
+        width: width
+        height: height
+        force_init_failure: false
+    }
+}
+
+/// Per-frame renderer statistics for NFR-PERF budget tracking (FR-REN-010, A6).
+pub struct FrameStats {
+    pub backend_name: str
+    pub active_backend: BackendKind
+    pub draw_calls: u32
+    pub triangles: u64
+    pub vertices: u64
+    pub texture_binds: u32
+    pub pipeline_switches: u32
+    pub frame_time_us: u64
+    pub fallback_occurred: bool
+    pub fallback_reason: str
+}
+
+pub fn frame_stats_new(backend: BackendKind) -> FrameStats {
+    FrameStats {
+        backend_name: backend_kind_name(backend)
+        active_backend: backend
+        draw_calls: 0
+        triangles: 0
+        vertices: 0
+        texture_binds: 0
+        pipeline_switches: 0
+        frame_time_us: 0
+        fallback_occurred: false
+        fallback_reason: ""
+    }
+}
+
+/// Camera projection mode (FR-REN-008).
+@derive(Copy, Eq)
+pub enum CameraMode {
+    Perspective
+    Orthographic
+}
+
+@derive(Copy, Eq)
+pub struct CameraDesc {
+    pub mode: CameraMode
+    pub fov_y_deg: f32
+    pub ortho_size: f32
+    pub near: f32
+    pub far: f32
+    pub clear_r: f32
+    pub clear_g: f32
+    pub clear_b: f32
+    pub clear_a: f32
+    pub clear_depth: f32
+    pub clear_color_enabled: bool
+    pub clear_depth_enabled: bool
+    pub priority: i32
+}
+
+pub fn camera_ortho_default(ortho_size: f32) -> CameraDesc {
+    CameraDesc {
+        mode: .Orthographic
+        fov_y_deg: 60.0
+        ortho_size: ortho_size
+        near: -100.0
+        far: 100.0
+        clear_r: 0.1
+        clear_g: 0.1
+        clear_b: 0.12
+        clear_a: 1.0
+        clear_depth: 1.0
+        clear_color_enabled: true
+        clear_depth_enabled: true
+        priority: 0
+    }
+}
+
+pub fn camera_perspective_default(fov_y_deg: f32) -> CameraDesc {
+    CameraDesc {
+        mode: .Perspective
+        fov_y_deg: fov_y_deg
+        ortho_size: 5.0
+        near: 0.1
+        far: 1000.0
+        clear_r: 0.1
+        clear_g: 0.12
+        clear_b: 0.18
+        clear_a: 1.0
+        clear_depth: 1.0
+        clear_color_enabled: true
+        clear_depth_enabled: true
+        priority: 0
+    }
+}
+
+/// Supported v1 light types for Lambert diffuse + ambient shading (FR-REN-007, A2).
+@derive(Copy, Eq)
+pub enum LightKind {
+    Directional
+    Point
+    Spot
+}
+
+@derive(Copy, Eq)
+pub struct LightDesc {
+    pub kind: LightKind
+    pub color_r: f32
+    pub color_g: f32
+    pub color_b: f32
+    pub intensity: f32
+    pub range: f32
+    pub inner_cone_cos: f32
+    pub outer_cone_cos: f32
+}
+
+/// Subsystem frame budget constants in microseconds (NFR-PERF-002, A6).
+pub const BUDGET_TOTAL_US: u64 = 16666
+pub const BUDGET_RENDER_US: u64 = 8000
+pub const BUDGET_PHYSICS_US: u64 = 4000
+pub const BUDGET_AUDIO_US: u64 = 1000
+pub const BUDGET_LOGIC_US: u64 = 3600
+
+/// Resolves the next fallback backend (Vulkan -> OpenGL -> Software).
+pub fn fallback_backend_after(failed: BackendKind) -> BackendKind {
+    match (failed) {
+        .Vulkan => .OpenGL
+        .OpenGL => .Software
+        .Software => .Software
+        .NullSimOnly => .NullSimOnly
+    }
+}

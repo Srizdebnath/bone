@@ -1,13 +1,11 @@
-// Bone Workspace Manifest (Blood toolchain)
+// Bone Workspace Manifest (Blood 0.0.28)
 // See Bone-SRS.md (CON-4, CON-5, IF-005)
 
-workspace {
-    name = "bone"
-    version = "0.1.0"
-    blood_version = ">=0.1.0 <0.2.0"
-    members = [
-        ".",
-        "samples/pong2d",
-        "samples/arena3d",
+Workspace {
+    toolchain: "0.0.28"
+    members: [
+        "."
+        "samples/pong2d"
+        "samples/arena3d"
     ]
 }

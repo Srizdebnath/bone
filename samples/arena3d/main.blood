@@ -1,0 +1,6 @@
+// Bone 3D Sample Game — arena3d (M4 acceptance target, FR-TOL-002)
+namespace arena3d
+
+pub fn main() -> u8 {
+    0
+}

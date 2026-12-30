@@ -1,0 +1,105 @@
+// Bone Core — Backend-Agnostic Resource POD Types (FR-AST-007, Appendix D Q3/Q4)
+
+@derive(Eq)
+pub enum TextureFormat {
+    Rgba8Unorm
+    Rgba8Srgb
+}
+
+pub struct MipLevel {
+    pub width: u32
+    pub height: u32
+    pub pixels: Vec<u8>
+}
+
+pub struct TextureData {
+    pub width: u32
+    pub height: u32
+    pub format: TextureFormat
+    pub generate_mipmaps: bool
+    pub pixels: Vec<u8>
+    pub mipmaps: Vec<MipLevel>
+}
+
+pub fn texture_data_empty(width: u32, height: u32) -> TextureData {
+    let byte_len: u64 = (width.to_u64()) * (height.to_u64()) * 4
+    TextureData {
+        width: width
+        height: height
+        format: .Rgba8Unorm
+        generate_mipmaps: false
+        pixels: Vec.filled(byte_len, 0)
+        mipmaps: []
+    }
+}
+
+/// Standard backend-neutral 3D vertex format (position, normal, uv).
+@derive(Copy, Eq)
+pub struct Vertex3D {
+    pub px: f32
+    pub py: f32
+    pub pz: f32
+    pub nx: f32
+    pub ny: f32
+    pub nz: f32
+    pub u: f32
+    pub v: f32
+}
+
+pub struct MeshData {
+    pub vertices: Vec<Vertex3D>
+    pub indices: Vec<u32>
+}
+
+pub fn mesh_data_empty() -> MeshData {
+    MeshData {
+        vertices: []
+        indices: []
+    }
+}
+
+/// Full-load normalized interleaved f32 PCM audio clip (Appendix D Q4).
+pub struct AudioClipData {
+    pub sample_rate: u32
+    pub channels: u16
+    pub samples: Vec<f32>
+}
+
+pub fn audio_clip_duration_secs(clip: AudioClipData) -> f32 {
+    if (clip.sample_rate == 0 || clip.channels == 0) {
+        return 0.0
+    }
+    let frames: f32 = clip.samples.len().to_f32() / clip.channels.to_f32()
+    frames / clip.sample_rate.to_f32()
+}
+
+/// Stable 64-bit asset identifier derived from normalized virtual path.
+@derive(Copy, Eq, Hash)
+pub struct AssetId {
+    pub raw: u64
+}
+
+pub fn asset_id_new(raw: u64) -> AssetId {
+    AssetId { raw: raw }
+}
+
+pub fn asset_id_invalid() -> AssetId {
+    AssetId { raw: 0 }
+}
+
+/// Simple deterministic FNV-1a 64-bit path hash for asset IDs.
+@overflow(wrap)
+pub fn asset_id_from_path(path: str) -> AssetId {
+    let h: u64 = 14695981039346656037
+    let prime: u64 = 1099511628211
+    let n: u64 = path.len()
+    for i in 0..n {
+        let b: u64 = path.byte(i).to_u64()
+        h = (h ^ b) * prime
+    }
+    if (h == 0) {
+        AssetId { raw: 1 }
+    } else {
+        AssetId { raw: h }
+    }
+}
