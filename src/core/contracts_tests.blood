@@ -70,3 +70,68 @@ test "bone error recoverability and scene ir defaults" {
     assert sc.schema_version == SCENE_SCHEMA_VERSION
     assert sc.objects.len() == 0
 }
+
+test "gpu handle validity and asset id constructors" {
+    let invalid_gpu = gpu_handle_invalid()
+    assert !gpu_handle_is_valid(invalid_gpu)
+    assert invalid_gpu.backend_id == 255
+    assert invalid_gpu.generation == 0
+
+    let g = gpu_handle_new(1, 42, 3)
+    assert gpu_handle_is_valid(g)
+    assert g.backend_id == 1
+    assert g.index == 42
+    assert g.generation == 3
+
+    // Generation 0 or sentinel backend/index are invalid.
+    assert !gpu_handle_is_valid(gpu_handle_new(1, 42, 0))
+    assert !gpu_handle_is_valid(gpu_handle_new(255, 1, 1))
+
+    let a_invalid = asset_id_invalid()
+    assert a_invalid.raw == 0
+    let a_custom = asset_id_new(99)
+    assert a_custom.raw == 99
+    assert a_custom != a_invalid
+}
+
+test "audio clip duration, time state alpha, vec4, and color4_black" {
+    let stereo_clip = AudioClipData {
+        sample_rate: 48000
+        channels: 2
+        samples: Vec.filled(96000, 0.0)
+    }
+    let dur = audio_clip_duration_secs(stereo_clip)
+    assert dur == 1.0
+
+    let zero_rate = AudioClipData {
+        sample_rate: 0
+        channels: 2
+        samples: [0.1, 0.2]
+    }
+    assert audio_clip_duration_secs(zero_rate) == 0.0
+
+    let zero_ch = AudioClipData {
+        sample_rate: 44100
+        channels: 0
+        samples: [0.1, 0.2]
+    }
+    assert audio_clip_duration_secs(zero_ch) == 0.0
+
+    let t = time_state_new()
+    assert time_state_alpha(t) == 0.0
+    let _ = time_state_tick(mut t, FIXED_DT_F64 * 0.5)
+    let alpha = time_state_alpha(t)
+    assert alpha > 0.49 && alpha < 0.51
+
+    let v = vec4(1.0, 2.0, 3.0, 4.0)
+    assert v.x == 1.0
+    assert v.y == 2.0
+    assert v.z == 3.0
+    assert v.w == 4.0
+
+    let blk = color4_black()
+    assert blk.r == 0.0
+    assert blk.g == 0.0
+    assert blk.b == 0.0
+    assert blk.a == 1.0
+}
