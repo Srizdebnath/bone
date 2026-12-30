@@ -1,0 +1,163 @@
+// Bone WP-6 Unit Tests — Audio Mixer, Spatialization & Recording Sink (FR-AUD-001..006)
+
+fn abs_f32(x: f32) -> f32 {
+    if (x < 0.0) { -x } else { x }
+}
+
+fn approx_eq(a: f32, b: f32, eps: f32) -> bool {
+    abs_f32(a - b) <= eps
+}
+
+test "audio source play pause stop and play_on_awake transitions" {
+    let clip_id = asset_id_from_path("sfx/jump.wav")
+    let src = audio_source_2d(clip_id, 0.8, false, true)
+    assert src.state == .Stopped
+    assert src.playhead_frame == 0
+
+    audio_source_awake(mut src)
+    assert src.state == .Playing
+
+    // Advance playhead manually to verify pause preserves it and stop resets it.
+    src.playhead_frame = 42
+    audio_source_pause(mut src)
+    assert src.state == .Paused
+    assert src.playhead_frame == 42
+
+    audio_source_play(mut src)
+    assert src.state == .Playing
+    assert src.playhead_frame == 42
+
+    audio_source_stop(mut src)
+    assert src.state == .Stopped
+    assert src.playhead_frame == 0
+
+    // Stopping while paused also resets playhead.
+    audio_source_play(mut src)
+    src.playhead_frame = 10
+    audio_source_pause(mut src)
+    audio_source_stop(mut src)
+    assert src.state == .Stopped
+    assert src.playhead_frame == 0
+}
+
+test "master mute and 2d volume scaling" {
+    let mixer = audio_mixer_new(48000)
+    let clip_id = asset_id_from_path("music/theme.wav")
+    let src = audio_source_2d(clip_id, 0.5, true, false)
+
+    // Stopped source yields zero gain.
+    let stopped_gains = audio_compute_source_gains(mixer, src)
+    assert stopped_gains.left == 0.0
+    assert stopped_gains.right == 0.0
+
+    audio_source_play(mut src)
+    audio_mixer_set_master_volume(mut mixer, 0.8)
+    let g = audio_compute_source_gains(mixer, src)
+    assert approx_eq(g.left, 0.4, 0.0001)
+    assert approx_eq(g.right, 0.4, 0.0001)
+
+    audio_mixer_set_muted(mut mixer, true)
+    let mg = audio_compute_source_gains(mixer, src)
+    assert mg.left == 0.0
+    assert mg.right == 0.0
+
+    audio_mixer_set_muted(mut mixer, false)
+    let ug = audio_compute_source_gains(mixer, src)
+    assert approx_eq(ug.left, 0.4, 0.0001)
+    assert approx_eq(ug.right, 0.4, 0.0001)
+}
+
+test "3d distance attenuation monotonicity" {
+    let min_d: f32 = 2.0
+    let max_d: f32 = 10.0
+
+    let a0 = audio_distance_attenuation(0.0, min_d, max_d)
+    let a1 = audio_distance_attenuation(2.0, min_d, max_d)
+    let a2 = audio_distance_attenuation(4.0, min_d, max_d)
+    let a3 = audio_distance_attenuation(6.0, min_d, max_d)
+    let a4 = audio_distance_attenuation(8.0, min_d, max_d)
+    let a5 = audio_distance_attenuation(10.0, min_d, max_d)
+    let a6 = audio_distance_attenuation(20.0, min_d, max_d)
+
+    assert a0 == 1.0
+    assert a1 == 1.0
+    assert a1 >= a2
+    assert a2 > a3
+    assert a3 > a4
+    assert a4 > a5
+    assert a5 == 0.0
+    assert a6 == 0.0
+    assert approx_eq(a3, 0.5, 0.0001)
+}
+
+test "stereo pan left right sign symmetry" {
+    let listener = audio_listener_default()
+
+    let pan_center = audio_stereo_pan(listener, vec3(0.0, 0.0, -5.0))
+    let pan_left = audio_stereo_pan(listener, vec3(-5.0, 0.0, 0.0))
+    let pan_right = audio_stereo_pan(listener, vec3(5.0, 0.0, 0.0))
+    let pan_diag_left = audio_stereo_pan(listener, vec3(-3.0, 0.0, -4.0))
+    let pan_diag_right = audio_stereo_pan(listener, vec3(3.0, 0.0, -4.0))
+
+    assert approx_eq(pan_center, 0.0, 0.0001)
+    assert approx_eq(pan_left, -1.0, 0.001)
+    assert approx_eq(pan_right, 1.0, 0.001)
+    assert approx_eq(pan_diag_left, -pan_diag_right, 0.001)
+    assert pan_diag_left < 0.0
+    assert pan_diag_right > 0.0
+
+    let gl = audio_pan_gains(pan_diag_left)
+    let gr = audio_pan_gains(pan_diag_right)
+    assert approx_eq(gl.left, gr.right, 0.001)
+    assert approx_eq(gl.right, gr.left, 0.001)
+}
+
+test "output clamping and recording audio output sink" {
+    let mixer = audio_mixer_new(48000)
+    audio_mixer_set_master_volume(mut mixer, 2.5)
+
+    let clip = AudioClipData {
+        sample_rate: 48000
+        channels: 1
+        samples: [0.8, -0.8, 0.5, -0.5]
+    }
+    let clip_id = asset_id_from_path("sfx/loud.wav")
+    let src = audio_source_2d(clip_id, 1.0, false, false)
+    audio_source_play(mut src)
+
+    let out: Vec<f32> = Vec.filled(8, 0.0)
+    audio_mix_source_into(mixer, mut src, clip, mut out, 4)
+
+    // 0.8 * 2.5 = 2.0 must clamp to 1.0; -0.8 * 2.5 = -2.0 must clamp to -1.0.
+    assert out[0] == 1.0
+    assert out[1] == 1.0
+    assert out[2] == -1.0
+    assert out[3] == -1.0
+    assert out[4] == 1.0
+    assert out[5] == 1.0
+    assert out[6] == -1.0
+    assert out[7] == -1.0
+
+    // One more mix step hits end of non-looping clip and stops the source.
+    let tail: Vec<f32> = Vec.filled(2, 0.0)
+    audio_mix_source_into(mixer, mut src, clip, mut tail, 1)
+    assert src.state == .Stopped
+    assert src.playhead_frame == 0
+
+    let sink = recording_audio_output_new(48000, 2)
+    recording_audio_output_write(mut sink, out)
+    assert sink.submitted_buffers == 1
+    assert recording_audio_output_frame_count(sink) == 4
+    assert recording_audio_output_peak(sink) == 1.0
+
+    recording_audio_output_write(mut sink, [3.0, -4.0])
+    assert sink.submitted_buffers == 2
+    assert sink.samples[8] == 1.0
+    assert sink.samples[9] == -1.0
+    assert recording_audio_output_peak(sink) == 1.0
+
+    recording_audio_output_clear(mut sink)
+    assert sink.submitted_buffers == 0
+    assert recording_audio_output_frame_count(sink) == 0
+    assert recording_audio_output_peak(sink) == 0.0
+}
