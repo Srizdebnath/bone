@@ -53,3 +53,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **WP-27** (`feat/w6-mtl-parser`): Added Wavefront `.mtl` material library parser (`newmtl`, `Ka`, `Kd`, `d`, `Tr`, `map_Kd`) with lookup helper and typed error rejection (`FR-AST-002`, `FR-AST-008`).
 - **WP-28** (`feat/w6-engine-integration`): Added 4 cross-subsystem E2E integration tests (`OBJ -> sw3d -> PPM P6`, `EngineRuntime -> Scene -> JSON -> BNSC -> JSON -> SceneData`, `EngineRuntime -> Input -> AudioMixer -> RecordingAudioOutput`, and 60-frame bit-identical deterministic dual-run replay).
 - Verification: `blood check` ok, **154/154** tests passed, `blood lint` 0 errors / 0 warnings, `pong2d.main` and `arena3d.main` exit `0`.
+
+### Wave 7 — Mipmaps, Texture Sampler, 2D Sprite Quad Batcher & Perf Budgets (`WP-29..WP-31`)
+- **WP-29** (`feat/w7-mipmap-sampler`): Added RGBA8 2×2 box-filter mipmap chain generator and Nearest/Bilinear sampler with `ClampToEdge`, `Repeat`, and `MirroredRepeat` wrap modes (`FR-AST-007`).
+- **WP-30** (`feat/w7-batch2d`): Added deterministic 2D sprite quad batcher coalescing consecutive same-texture sprites, splitting on texture switch or `max_quads_per_batch` overflow, with `flip_x`/`flip_y` UV handling (`FR-REN-006/010`).
+- **WP-31** (`feat/w7-bench-budget`): Added `NFR-PERF-001..003` frame and binary-load budget evaluator (`render <= 8ms`, `physics <= 4ms`, `audio <= 1ms`, `logic <= 3.6ms`, `total <= 16.666ms`, `load < 500ms`).
+- Verification: `blood check` ok, **174/174** tests passed, `blood lint` 0 errors / 0 warnings, `pong2d.main` and `arena3d.main` exit `0`.
