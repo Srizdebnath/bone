@@ -11,6 +11,14 @@
 
 ---
 
+## Launch Video
+
+[![Watch the Bone v0.1.0 launch video (72s, 1080p)](assets/media/bone-launch-poster.jpg)](assets/media/bone-launch.mp4)
+
+> Click the poster above to watch **[`assets/media/bone-launch.mp4`](assets/media/bone-launch.mp4)** (`1920×1080`, `30 fps`, `72s`, `7.2 MB` — ElevenLabs voiceover & SFX, custom D-minor synthwave soundtrack).
+
+---
+
 ## Overview
 
 **Bone** is a standalone engine library and runtime with **no GUI editor** — games, scenes, and components are authored purely in Blood code and JSON configuration, compiled to native machine code (or WebAssembly in future targets) with Blood's compile-time ownership safety and zero garbage collection pauses.

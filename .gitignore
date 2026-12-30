@@ -20,3 +20,6 @@ Thumbs.db
 *~
 .vscode/
 .idea/
+
+# Local video generation intermediates
+brag-output/
