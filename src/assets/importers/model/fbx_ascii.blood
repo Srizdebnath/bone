@@ -50,32 +50,6 @@ pub fn fbx_contains_str(data: Vec<u8>, needle: str) -> bool {
     false
 }
 
-/// Counts non-overlapping occurrences of needle in data.
-pub fn fbx_count_str(data: Vec<u8>, needle: str) -> u32 {
-    let nlen: u64 = needle.len()
-    if (nlen == 0 || data.len() < nlen) {
-        return 0
-    }
-    let count: u32 = 0
-    let i: u64 = 0
-    let limit: u64 = data.len() - nlen + 1
-    while (i < limit) {
-        let matched: bool = true
-        for j in 0..nlen {
-            if (data[i + j] != needle.byte(j)) {
-                matched = false
-            }
-        }
-        if (matched) {
-            count = count + 1
-            i = i + nlen
-        } else {
-            i = i + 1
-        }
-    }
-    count
-}
-
 /// Counts FBX object declarations of the form "Geometry:" (excluding "Geometry::" name prefixes).
 pub fn fbx_count_geometry_defs(data: Vec<u8>) -> u32 {
     let needle: str = "Geometry:"
