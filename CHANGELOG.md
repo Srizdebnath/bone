@@ -40,3 +40,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **WP-19** (`feat/w4-mesh3d-sw`): Added pure-Blood 3D software mesh rasterizer (`SwMat4`, perspective/ortho, unit cube 24v/36i, backface culling, barycentric depth buffer, Lambert diffuse + ambient shading, `FrameStats`).
 - **WP-20** (`feat/w4-docs-ppm`): Added binary Netpbm PPM P6 RGBA8 encoder/decoder and `docs/api/REFERENCE.md` API index (`DOC-001`).
 - Verification: `blood check` ok, **120/120** tests passed, `blood lint` 0 errors / 0 warnings, `pong2d.main` and `arena3d.main` exit `0`.
+
+### Wave 5 — glTF 2.0/GLB, Real 3D Cube Render, Unified EngineRuntime & Release Workflow (`WP-21..WP-24`)
+- **WP-21** (`feat/w5-gltf-parser`): Added real GLB 2.0 binary container decoder (`JSON`/`BIN` chunks, bounds checks) and glTF 2.0 JSON metadata validator (`FR-AST-002`, `FR-AST-008`).
+- **WP-22** (`feat/w5-arena-render-ppm`): Rendered a real lit 3D unit cube in `samples/arena3d/arena_render.blood` using `sw3d_rasterize_mesh`, verified backface culling stats (`draw_calls == 1`, `triangles == 2`, `vertices == 6`), and exported verified binary PPM P6 bytes.
+- **WP-23** (`feat/w5-engine-loop`): Added unified `EngineRuntime` 7-phase deterministic frame loop (`SYNC -> INPUT -> PHYSICS -> AUDIO -> RENDER/SKIP`) unifying `TimeState`, `SceneManager`, `CommandBuffer`, `InputState`, `AudioMixer`, and `FrameStats` (`ADR-001 §5`).
+- **WP-24** (`feat/w5-release-docs`): Added tag-driven `.github/workflows/release.yml` (`v*`, least-privilege `contents: read`/`write`, `SHA256SUMS.txt`, Linux sample binaries) and updated `docs/architecture/IMPLEMENTATION-STATUS.md`.
+- Verification: `blood check` ok, **137/137** tests passed, `blood lint` 0 errors / 0 warnings, `pong2d.main` and `arena3d.main` exit `0`.
