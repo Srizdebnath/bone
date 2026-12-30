@@ -1,0 +1,225 @@
+// Bone WP-34 Unit Tests — Linux evdev 64-bit Event Decoder (FR-INP-003, FR-INP-004)
+
+fn evdev_test_approx_eq(a: f32, b: f32, eps: f32) -> bool {
+    let diff = a - b
+    if (diff < 0.0) {
+        (-diff) <= eps
+    } else {
+        diff <= eps
+    }
+}
+
+@overflow(wrap)
+fn evdev_test_push_u16_le(mut out: Vec<u8>, v: u16) {
+    out.push((v & 255).to_u8())
+    out.push(((v >> 8) & 255).to_u8())
+}
+
+@overflow(wrap)
+fn evdev_test_push_u32_le(mut out: Vec<u8>, v: u32) {
+    out.push((v & 255).to_u8())
+    out.push(((v >> 8) & 255).to_u8())
+    out.push(((v >> 16) & 255).to_u8())
+    out.push(((v >> 24) & 255).to_u8())
+}
+
+@overflow(wrap)
+fn evdev_test_push_i64_le(mut out: Vec<u8>, v: i64) {
+    let u: u64 = v.to_u64()
+    evdev_test_push_u32_le(mut out, (u & 4294967295).to_u32())
+    evdev_test_push_u32_le(mut out, ((u >> 32) & 4294967295).to_u32())
+}
+
+@overflow(wrap)
+fn evdev_test_push_event(mut out: Vec<u8>, tv_sec: i64, tv_usec: i64, ev_type: u16, code: u16, value: i32) {
+    evdev_test_push_i64_le(mut out, tv_sec)
+    evdev_test_push_i64_le(mut out, tv_usec)
+    evdev_test_push_u16_le(mut out, ev_type)
+    evdev_test_push_u16_le(mut out, code)
+    evdev_test_push_u32_le(mut out, value.to_u32())
+}
+
+test "evdev decode raw 24-byte struct and signed values" {
+    let buf: Vec<u8> = []
+    evdev_test_push_event(mut buf, 1700000001, 250000, EVDEV_TYPE_REL, EVDEV_REL_Y, -42)
+    assert buf.len() == 24
+    let res = evdev_decode_raw(buf)
+    match res {
+        .Ok(ev) => {
+            assert ev.tv_sec == 1700000001
+            assert ev.tv_usec == 250000
+            assert ev.ev_type == EVDEV_TYPE_REL
+            assert ev.code == EVDEV_REL_Y
+            assert ev.value == -42
+        }
+        .Err(_) => assert false
+    }
+}
+
+test "evdev decode raw rejects truncated buffer" {
+    let empty: Vec<u8> = []
+    match evdev_decode_raw(empty) {
+        .Ok(_) => assert false
+        .Err(err) => {
+            assert err.kind == .InvalidArgument
+            assert err.offset == 0
+        }
+    }
+
+    let short: Vec<u8> = []
+    for _i in 0..23 {
+        short.push(0)
+    }
+    match evdev_decode_raw(short) {
+        .Ok(_) => assert false
+        .Err(err) => {
+            assert err.kind == .InvalidArgument
+            assert err.offset == 23
+        }
+    }
+}
+
+test "evdev map key covers required linux scancodes" {
+    assert evdev_map_key(EVDEV_KEY_ESC) == .Escape
+    assert evdev_map_key(EVDEV_KEY_SPACE) == .Space
+    assert evdev_map_key(EVDEV_KEY_ENTER) == .Enter
+    assert evdev_map_key(EVDEV_KEY_UP) == .Up
+    assert evdev_map_key(EVDEV_KEY_DOWN) == .Down
+    assert evdev_map_key(EVDEV_KEY_LEFT) == .Left
+    assert evdev_map_key(EVDEV_KEY_RIGHT) == .Right
+    assert evdev_map_key(EVDEV_KEY_W) == .W
+    assert evdev_map_key(EVDEV_KEY_A) == .A
+    assert evdev_map_key(EVDEV_KEY_S) == .S
+    assert evdev_map_key(EVDEV_KEY_D) == .D
+    assert evdev_map_key(EVDEV_KEY_Q) == .Q
+    assert evdev_map_key(EVDEV_KEY_E) == .E
+    assert evdev_map_key(999) == .Unknown
+}
+
+test "evdev normalize axis signed unsigned clamped and degenerate ranges" {
+    // Signed 16-bit gamepad range.
+    assert evdev_test_approx_eq(evdev_normalize_axis(-32768, -32768, 32767), -1.0, 0.0001)
+    assert evdev_test_approx_eq(evdev_normalize_axis(32767, -32768, 32767), 1.0, 0.0001)
+    assert evdev_test_approx_eq(evdev_normalize_axis(0, -32768, 32767), 0.0, 0.001)
+
+    // Unsigned 8-bit range.
+    assert evdev_test_approx_eq(evdev_normalize_axis(0, 0, 255), -1.0, 0.0001)
+    assert evdev_test_approx_eq(evdev_normalize_axis(255, 0, 255), 1.0, 0.0001)
+    assert evdev_test_approx_eq(evdev_normalize_axis(50, 0, 100), 0.0, 0.0001)
+
+    // Out-of-bounds values clamp cleanly.
+    assert evdev_test_approx_eq(evdev_normalize_axis(-500, -100, 100), -1.0, 0.0001)
+    assert evdev_test_approx_eq(evdev_normalize_axis(500, -100, 100), 1.0, 0.0001)
+
+    // Degenerate ranges return 0.0 safely.
+    assert evdev_test_approx_eq(evdev_normalize_axis(5, 10, 10), 0.0, 0.0001)
+    assert evdev_test_approx_eq(evdev_normalize_axis(5, 20, 10), 0.0, 0.0001)
+}
+
+test "evdev maps key mouse gamepad scroll and abs events" {
+    let key_down = EvdevRawEvent { tv_sec: 0, tv_usec: 0, ev_type: EVDEV_TYPE_KEY, code: EVDEV_KEY_SPACE, value: 1 }
+    match evdev_to_input_event(key_down, 0) {
+        .Some(.KeyDown(.Space)) => assert true
+        _ => assert false
+    }
+
+    let key_up = EvdevRawEvent { tv_sec: 0, tv_usec: 0, ev_type: EVDEV_TYPE_KEY, code: EVDEV_KEY_SPACE, value: 0 }
+    match evdev_to_input_event(key_up, 0) {
+        .Some(.KeyUp(.Space)) => assert true
+        _ => assert false
+    }
+
+    let mouse_down = EvdevRawEvent { tv_sec: 0, tv_usec: 0, ev_type: EVDEV_TYPE_KEY, code: EVDEV_BTN_LEFT, value: 1 }
+    match evdev_to_input_event(mouse_down, 0) {
+        .Some(.MouseButtonDown(.Left)) => assert true
+        _ => assert false
+    }
+
+    let mouse_up = EvdevRawEvent { tv_sec: 0, tv_usec: 0, ev_type: EVDEV_TYPE_KEY, code: EVDEV_BTN_MIDDLE, value: 0 }
+    match evdev_to_input_event(mouse_up, 0) {
+        .Some(.MouseButtonUp(.Middle)) => assert true
+        _ => assert false
+    }
+
+    let pad_south = EvdevRawEvent { tv_sec: 0, tv_usec: 0, ev_type: EVDEV_TYPE_KEY, code: EVDEV_BTN_SOUTH, value: 1 }
+    match evdev_to_input_event(pad_south, 2) {
+        .Some(.GamepadButton(pad, btn, pressed)) => {
+            assert pad == 2
+            assert btn == 0
+            assert pressed
+        }
+        _ => assert false
+    }
+
+    let scroll = EvdevRawEvent { tv_sec: 0, tv_usec: 0, ev_type: EVDEV_TYPE_REL, code: EVDEV_REL_WHEEL, value: -1 }
+    match evdev_to_input_event(scroll, 0) {
+        .Some(.MouseScroll(dx, dy)) => {
+            assert evdev_test_approx_eq(dx, 0.0, 0.0001)
+            assert evdev_test_approx_eq(dy, -1.0, 0.0001)
+        }
+        _ => assert false
+    }
+
+    let abs_rx = EvdevRawEvent { tv_sec: 0, tv_usec: 0, ev_type: EVDEV_TYPE_ABS, code: EVDEV_ABS_RX, value: 32767 }
+    match evdev_to_input_event(abs_rx, 1) {
+        .Some(.GamepadAxis(pad, axis, val)) => {
+            assert pad == 1
+            assert axis == 2
+            assert evdev_test_approx_eq(val, 1.0, 0.0001)
+        }
+        _ => assert false
+    }
+
+    let syn = EvdevRawEvent { tv_sec: 0, tv_usec: 0, ev_type: EVDEV_TYPE_SYN, code: 0, value: 0 }
+    match evdev_to_input_event(syn, 0) {
+        .None => assert true
+        _ => assert false
+    }
+}
+
+test "evdev decode batch handles multiple events and rejects misaligned length" {
+    let batch: Vec<u8> = []
+    evdev_test_push_event(mut batch, 1, 0, EVDEV_TYPE_KEY, EVDEV_KEY_W, 1)
+    evdev_test_push_event(mut batch, 1, 1, EVDEV_TYPE_SYN, 0, 0)
+    evdev_test_push_event(mut batch, 1, 2, EVDEV_TYPE_REL, EVDEV_REL_X, 12)
+    evdev_test_push_event(mut batch, 1, 3, EVDEV_TYPE_ABS, EVDEV_ABS_Y, -32768)
+
+    match evdev_decode_batch(batch, 1) {
+        .Ok(events) => {
+            // EV_SYN is filtered out, leaving 3 mapped InputEvents.
+            assert events.len() == 3
+            match events[0] {
+                .KeyDown(.W) => assert true
+                _ => assert false
+            }
+            match events[1] {
+                .MouseMove(dx, dy) => {
+                    assert evdev_test_approx_eq(dx, 12.0, 0.0001)
+                    assert evdev_test_approx_eq(dy, 0.0, 0.0001)
+                }
+                _ => assert false
+            }
+            match events[2] {
+                .GamepadAxis(pad, axis, val) => {
+                    assert pad == 1
+                    assert axis == 1
+                    assert evdev_test_approx_eq(val, -1.0, 0.0001)
+                }
+                _ => assert false
+            }
+        }
+        .Err(_) => assert false
+    }
+
+    let misaligned: Vec<u8> = []
+    for _i in 0..25 {
+        misaligned.push(0)
+    }
+    match evdev_decode_batch(misaligned, 0) {
+        .Ok(_) => assert false
+        .Err(err) => {
+            assert err.kind == .InvalidArgument
+            assert err.offset == 25
+        }
+    }
+}
