@@ -1,0 +1,133 @@
+// Bone WP-37 Unit Tests — Native Linux FFI ABI Catalog & Struct Layouts
+
+test "ffi catalog enumerates all 7 Linux library kinds and 6 pkg-config libraries" {
+    let all = ffi_all_libs()
+    assert all.len() == 7
+    assert all[0] == .X11
+    assert all[1] == .WaylandClient
+    assert all[2] == .Egl
+    assert all[3] == .OpenGL
+    assert all[4] == .Vulkan
+    assert all[5] == .Alsa
+    assert all[6] == .Evdev
+
+    let pc = ffi_installed_pkgconfig_libs()
+    assert pc.len() == 6
+    assert pc[0] == .X11
+    assert pc[1] == .WaylandClient
+    assert pc[2] == .Egl
+    assert pc[3] == .OpenGL
+    assert pc[4] == .Vulkan
+    assert pc[5] == .Alsa
+}
+
+test "ffi library canonical sonames match Linux ELF ABI" {
+    assert ffi_lib_soname(.X11) == "libX11.so.6"
+    assert ffi_lib_soname(.WaylandClient) == "libwayland-client.so.0"
+    assert ffi_lib_soname(.Egl) == "libEGL.so.1"
+    assert ffi_lib_soname(.OpenGL) == "libGL.so.1"
+    assert ffi_lib_soname(.Vulkan) == "libvulkan.so.1"
+    assert ffi_lib_soname(.Alsa) == "libasound.so.2"
+    assert ffi_lib_soname(.Evdev) == "libc.so.6"
+}
+
+test "ffi pkg-config names linker basenames headers and subsystems" {
+    assert ffi_lib_pkgconfig_name(.X11) == "x11"
+    assert ffi_lib_pkgconfig_name(.WaylandClient) == "wayland-client"
+    assert ffi_lib_pkgconfig_name(.Egl) == "egl"
+    assert ffi_lib_pkgconfig_name(.OpenGL) == "gl"
+    assert ffi_lib_pkgconfig_name(.Vulkan) == "vulkan"
+    assert ffi_lib_pkgconfig_name(.Alsa) == "alsa"
+    assert ffi_lib_pkgconfig_name(.Evdev) == ""
+
+    assert ffi_lib_link_name(.X11) == "X11"
+    assert ffi_lib_link_name(.WaylandClient) == "wayland-client"
+    assert ffi_lib_link_name(.Egl) == "EGL"
+    assert ffi_lib_link_name(.OpenGL) == "GL"
+    assert ffi_lib_link_name(.Vulkan) == "vulkan"
+    assert ffi_lib_link_name(.Alsa) == "asound"
+    assert ffi_lib_link_name(.Evdev) == "c"
+
+    assert ffi_lib_header(.X11) == "X11/Xlib.h"
+    assert ffi_lib_header(.WaylandClient) == "wayland-client.h"
+    assert ffi_lib_header(.Egl) == "EGL/egl.h"
+    assert ffi_lib_header(.OpenGL) == "GL/gl.h"
+    assert ffi_lib_header(.Vulkan) == "vulkan/vulkan.h"
+    assert ffi_lib_header(.Alsa) == "alsa/asoundlib.h"
+    assert ffi_lib_header(.Evdev) == "linux/input.h"
+
+    assert ffi_lib_subsystem(.X11) == "platform.x11"
+    assert ffi_lib_subsystem(.WaylandClient) == "platform.wayland"
+    assert ffi_lib_subsystem(.Egl) == "platform.egl"
+    assert ffi_lib_subsystem(.OpenGL) == "render.opengl"
+    assert ffi_lib_subsystem(.Vulkan) == "render.vulkan"
+    assert ffi_lib_subsystem(.Alsa) == "audio.alsa"
+    assert ffi_lib_subsystem(.Evdev) == "input.evdev"
+}
+
+test "ffi capability mapping enforces allow_ffi and distinguishes libc-only evdev" {
+    let all = ffi_all_libs()
+    for lib in all {
+        assert ffi_lib_requires_allow_ffi(lib)
+        let spec = ffi_lib_spec(lib)
+        assert spec.kind == lib
+        assert spec.soname == ffi_lib_soname(lib)
+        assert spec.pkgconfig_name == ffi_lib_pkgconfig_name(lib)
+        assert spec.link_name == ffi_lib_link_name(lib)
+        assert spec.header == ffi_lib_header(lib)
+        assert spec.subsystem == ffi_lib_subsystem(lib)
+        assert spec.capability == ffi_lib_capability(lib)
+        assert spec.requires_allow_ffi
+        assert spec.uses_libc_only == (lib == .Evdev)
+    }
+
+    assert ffi_lib_capability(.X11) == FFI_CAP_EXTERNAL_LIB
+    assert ffi_lib_capability(.WaylandClient) == FFI_CAP_EXTERNAL_LIB
+    assert ffi_lib_capability(.Egl) == FFI_CAP_EXTERNAL_LIB
+    assert ffi_lib_capability(.OpenGL) == FFI_CAP_EXTERNAL_LIB
+    assert ffi_lib_capability(.Vulkan) == FFI_CAP_EXTERNAL_LIB
+    assert ffi_lib_capability(.Alsa) == FFI_CAP_EXTERNAL_LIB
+    assert ffi_lib_capability(.Evdev) == FFI_CAP_LIBC_DEVICE
+}
+
+test "ffi lookup by pkg-config name and soname round-trips" {
+    let pc = ffi_installed_pkgconfig_libs()
+    for lib in pc {
+        match ffi_lib_by_pkgconfig(ffi_lib_pkgconfig_name(lib)) {
+            .Some(found) => assert found == lib
+            .None => assert false
+        }
+    }
+    match ffi_lib_by_pkgconfig("nonexistent") {
+        .Some(_) => assert false
+        .None => assert true
+    }
+
+    let all = ffi_all_libs()
+    for lib in all {
+        match ffi_lib_by_soname(ffi_lib_soname(lib)) {
+            .Some(found) => assert found == lib
+            .None => assert false
+        }
+    }
+    match ffi_lib_by_soname("libmissing.so.0") {
+        .Some(_) => assert false
+        .None => assert true
+    }
+}
+
+test "ffi C-ABI struct layout constants match Linux LP64 and Bone codecs" {
+    assert LINUX_LP64_PTR_BYTES == 8
+    assert LINUX_LP64_TIMEVAL_BYTES == 16
+    assert LINUX_EVDEV_EVENT_BYTES == 24
+    assert LINUX_EVDEV_EVENT_ALIGN == 8
+    assert LINUX_EVDEV_EVENT_BYTES == LINUX_LP64_TIMEVAL_BYTES + 2 + 2 + 4
+    assert ffi_evdev_event_bytes_matches_decoder()
+
+    assert BNSC_HEADER_BYTES == 24
+    assert ffi_bnsc_header_bytes_matches_codec()
+
+    assert GL_VERTEX3D_STRIDE_BYTES == 32
+    assert GL_VERTEX3D_ALIGN == 4
+    assert ffi_gl_vertex3d_stride_bytes() == 8 * 4
+}

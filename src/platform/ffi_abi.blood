@@ -1,0 +1,243 @@
+// Bone Platform — Native Linux x86-64/arm64 C-ABI Library Probe Catalog (WP-37)
+// Pure-Blood metadata layer: zero extern service calls, zero allow_ffi requirements.
+// Keeps Bone's core engine 100% OS-independent while documenting exact sonames,
+// pkg-config names, Blood capability gates, and verified LP64 struct layouts.
+
+/// Canonical Linux native libraries relevant to Bone platform, render, audio, and input adapters.
+@derive(Copy, Eq)
+pub enum FfiLibKind {
+    X11
+    WaylandClient
+    Egl
+    OpenGL
+    Vulkan
+    Alsa
+    Evdev
+}
+
+/// Pure-Blood descriptor summarizing one Linux C-ABI library binding requirement.
+pub struct FfiLibSpec {
+    pub kind: FfiLibKind
+    pub soname: str
+    pub pkgconfig_name: str
+    pub link_name: str
+    pub header: str
+    pub subsystem: str
+    pub capability: str
+    pub requires_allow_ffi: bool
+    pub uses_libc_only: bool
+}
+
+/// Verified Linux LP64 (x86-64 / arm64) pointer width in bytes.
+pub const LINUX_LP64_PTR_BYTES: u64 = 8
+
+/// Verified Linux LP64 `struct timeval` size in bytes (two 8-byte fields).
+pub const LINUX_LP64_TIMEVAL_BYTES: u64 = 16
+
+/// Verified Linux 64-bit `struct input_event` size in bytes (16B timeval + u16 type + u16 code + i32 value).
+pub const LINUX_EVDEV_EVENT_BYTES: u64 = 24
+
+/// Verified Linux 64-bit `struct input_event` natural alignment in bytes.
+pub const LINUX_EVDEV_EVENT_ALIGN: u64 = 8
+
+/// Verified Bone BNSC binary scene cache header size in bytes (little-endian wire layout).
+pub const BNSC_HEADER_BYTES: u64 = 24
+
+/// Verified `Vertex3D` tightly-packed stride in bytes for OpenGL/Vulkan uploads (8 x f32).
+pub const GL_VERTEX3D_STRIDE_BYTES: u64 = 32
+
+/// Verified `Vertex3D` scalar float alignment in bytes.
+pub const GL_VERTEX3D_ALIGN: u64 = 4
+
+/// Capability requirement string for external shared libraries loaded via `extern service`.
+pub const FFI_CAP_EXTERNAL_LIB: str = "Ffi.symbols + allow_ffi"
+
+/// Capability requirement string for kernel-interface devices accessed through libc (`std.os.Libc`).
+pub const FFI_CAP_LIBC_DEVICE: str = "std.os.Libc + allow_ffi"
+
+/// Returns the canonical versioned Linux ELF soname for a library kind.
+pub fn ffi_lib_soname(kind: FfiLibKind) -> str {
+    match kind {
+        .X11 => "libX11.so.6"
+        .WaylandClient => "libwayland-client.so.0"
+        .Egl => "libEGL.so.1"
+        .OpenGL => "libGL.so.1"
+        .Vulkan => "libvulkan.so.1"
+        .Alsa => "libasound.so.2"
+        .Evdev => "libc.so.6"
+    }
+}
+
+/// Returns the `pkg-config` module name, or `""` for kernel UAPI interfaces without a `.pc` file.
+pub fn ffi_lib_pkgconfig_name(kind: FfiLibKind) -> str {
+    match kind {
+        .X11 => "x11"
+        .WaylandClient => "wayland-client"
+        .Egl => "egl"
+        .OpenGL => "gl"
+        .Vulkan => "vulkan"
+        .Alsa => "alsa"
+        .Evdev => ""
+    }
+}
+
+/// Returns the linker `-l<name>` library basename used in `Ffi.linux: Link { libs: [...] }`.
+pub fn ffi_lib_link_name(kind: FfiLibKind) -> str {
+    match kind {
+        .X11 => "X11"
+        .WaylandClient => "wayland-client"
+        .Egl => "EGL"
+        .OpenGL => "GL"
+        .Vulkan => "vulkan"
+        .Alsa => "asound"
+        .Evdev => "c"
+    }
+}
+
+/// Returns the primary C header defining the ABI for a library kind.
+pub fn ffi_lib_header(kind: FfiLibKind) -> str {
+    match kind {
+        .X11 => "X11/Xlib.h"
+        .WaylandClient => "wayland-client.h"
+        .Egl => "EGL/egl.h"
+        .OpenGL => "GL/gl.h"
+        .Vulkan => "vulkan/vulkan.h"
+        .Alsa => "alsa/asoundlib.h"
+        .Evdev => "linux/input.h"
+    }
+}
+
+/// Returns the Bone subsystem path that owns the adapter descriptor for a library kind.
+pub fn ffi_lib_subsystem(kind: FfiLibKind) -> str {
+    match kind {
+        .X11 => "platform.x11"
+        .WaylandClient => "platform.wayland"
+        .Egl => "platform.egl"
+        .OpenGL => "render.opengl"
+        .Vulkan => "render.vulkan"
+        .Alsa => "audio.alsa"
+        .Evdev => "input.evdev"
+    }
+}
+
+/// Returns whether binding the library requires Blood's `allow_ffi` manifest capability.
+pub fn ffi_lib_requires_allow_ffi(kind: FfiLibKind) -> bool {
+    match kind {
+        .X11 => true
+        .WaylandClient => true
+        .Egl => true
+        .OpenGL => true
+        .Vulkan => true
+        .Alsa => true
+        .Evdev => true
+    }
+}
+
+/// Returns whether the interface only requires `std.os.Libc` (no separate third-party `.so`).
+pub fn ffi_lib_uses_libc_only(kind: FfiLibKind) -> bool {
+    match kind {
+        .Evdev => true
+        _ => false
+    }
+}
+
+/// Returns the Blood capability gate description for binding a library kind.
+pub fn ffi_lib_capability(kind: FfiLibKind) -> str {
+    if (ffi_lib_uses_libc_only(kind)) {
+        return FFI_CAP_LIBC_DEVICE
+    }
+    FFI_CAP_EXTERNAL_LIB
+}
+
+/// Builds the full `FfiLibSpec` record for a library kind.
+pub fn ffi_lib_spec(kind: FfiLibKind) -> FfiLibSpec {
+    FfiLibSpec {
+        kind: kind
+        soname: ffi_lib_soname(kind)
+        pkgconfig_name: ffi_lib_pkgconfig_name(kind)
+        link_name: ffi_lib_link_name(kind)
+        header: ffi_lib_header(kind)
+        subsystem: ffi_lib_subsystem(kind)
+        capability: ffi_lib_capability(kind)
+        requires_allow_ffi: ffi_lib_requires_allow_ffi(kind)
+        uses_libc_only: ffi_lib_uses_libc_only(kind)
+    }
+}
+
+/// Returns all 7 Linux C-ABI library kinds in Bone's catalog.
+pub fn ffi_all_libs() -> Vec<FfiLibKind> {
+    let libs: Vec<FfiLibKind> = []
+    libs.push(.X11)
+    libs.push(.WaylandClient)
+    libs.push(.Egl)
+    libs.push(.OpenGL)
+    libs.push(.Vulkan)
+    libs.push(.Alsa)
+    libs.push(.Evdev)
+    libs
+}
+
+/// Returns the 6 Linux libraries distributed with `pkg-config` metadata.
+pub fn ffi_installed_pkgconfig_libs() -> Vec<FfiLibKind> {
+    let libs: Vec<FfiLibKind> = []
+    libs.push(.X11)
+    libs.push(.WaylandClient)
+    libs.push(.Egl)
+    libs.push(.OpenGL)
+    libs.push(.Vulkan)
+    libs.push(.Alsa)
+    libs
+}
+
+/// Looks up a library kind by its `pkg-config` module name.
+pub fn ffi_lib_by_pkgconfig(name: str) -> Option<FfiLibKind> {
+    if (name == "x11") {
+        return .Some(.X11)
+    } else if (name == "wayland-client") {
+        return .Some(.WaylandClient)
+    } else if (name == "egl") {
+        return .Some(.Egl)
+    } else if (name == "gl") {
+        return .Some(.OpenGL)
+    } else if (name == "vulkan") {
+        return .Some(.Vulkan)
+    } else if (name == "alsa") {
+        return .Some(.Alsa)
+    }
+    .None
+}
+
+/// Looks up a library kind by its canonical Linux ELF soname.
+pub fn ffi_lib_by_soname(soname: str) -> Option<FfiLibKind> {
+    if (soname == "libX11.so.6") {
+        return .Some(.X11)
+    } else if (soname == "libwayland-client.so.0") {
+        return .Some(.WaylandClient)
+    } else if (soname == "libEGL.so.1") {
+        return .Some(.Egl)
+    } else if (soname == "libGL.so.1") {
+        return .Some(.OpenGL)
+    } else if (soname == "libvulkan.so.1") {
+        return .Some(.Vulkan)
+    } else if (soname == "libasound.so.2") {
+        return .Some(.Alsa)
+    } else if (soname == "libc.so.6") {
+        return .Some(.Evdev)
+    }
+    .None
+}
+
+/// Verifies `LINUX_EVDEV_EVENT_BYTES` matches the pure-Blood evdev decoder layout constant.
+pub fn ffi_evdev_event_bytes_matches_decoder() -> bool {
+    LINUX_EVDEV_EVENT_BYTES == EVDEV_EVENT_SIZE
+}
+
+/// Verifies `BNSC_HEADER_BYTES` matches the pure-Blood BNSC codec header constant.
+pub fn ffi_bnsc_header_bytes_matches_codec() -> bool {
+    BNSC_HEADER_BYTES == BNSC_HEADER_SIZE
+}
+
+/// Returns the tightly-packed byte stride for `Vertex3D` (8 x `f32`).
+pub fn ffi_gl_vertex3d_stride_bytes() -> u64 {
+    GL_VERTEX3D_STRIDE_BYTES
+}
