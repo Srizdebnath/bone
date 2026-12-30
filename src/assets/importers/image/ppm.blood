@@ -1,0 +1,189 @@
+// Bone Assets — Netpbm Binary PPM (P6) Image Codec (FR-AST-007, FR-REN-009, DOC-001)
+// Encodes RGBA8 TextureData into standard binary PPM P6 bytes and decodes PPM P6
+// back into RGBA8 TextureData (alpha = 255) for headless visual inspection and golden tests.
+
+pub const PPM_MAGIC_P: u8 = 80
+pub const PPM_MAGIC_6: u8 = 54
+pub const PPM_MAXVAL: u32 = 255
+pub const PPM_MAX_U32: u64 = 4294967295
+pub const PPM_MAX_BYTES: u64 = 1073741824
+
+/// Parsed ASCII decimal u32 token and the byte offset immediately after it.
+@derive(Copy, Eq)
+pub struct PpmToken {
+    pub value: u32
+    pub next_offset: u64
+}
+
+/// Returns true if byte is ASCII whitespace per the Netpbm PPM specification.
+pub fn ppm_is_whitespace(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12
+}
+
+/// Returns true if byte is an ASCII decimal digit ('0'..'9').
+pub fn ppm_is_digit(b: u8) -> bool {
+    b >= 48 && b <= 57
+}
+
+/// Appends the ASCII decimal representation of v to out.
+pub fn ppm_push_u32_ascii(mut out: Vec<u8>, v: u32) {
+    if (v == 0) {
+        out.push(48)
+        return
+    }
+    let digits: Vec<u8> = []
+    let n: u32 = v
+    while (n > 0) {
+        let d: u8 = (n % 10).to_u8() + 48
+        digits.push(d)
+        n = n / 10
+    }
+    let count: u64 = digits.len()
+    for i in 0..count {
+        let idx: u64 = count - 1 - i
+        out.push(digits[idx])
+    }
+}
+
+/// Advances past ASCII whitespace and `# ... \n` header comments.
+pub fn ppm_skip_ws_and_comments(bytes: Vec<u8>, start: u64) -> u64 {
+    let n: u64 = bytes.len()
+    let pos: u64 = start
+    while (pos < n) {
+        let b: u8 = bytes[pos]
+        if (ppm_is_whitespace(b)) {
+            pos = pos + 1
+        } else if (b == 35) {
+            // Skip '#' comment through newline or end of buffer.
+            pos = pos + 1
+            while (pos < n && bytes[pos] != 10) {
+                pos = pos + 1
+            }
+            if (pos < n && bytes[pos] == 10) {
+                pos = pos + 1
+            }
+        } else {
+            return pos
+        }
+    }
+    pos
+}
+
+/// Parses an unsigned decimal u32 token after skipping header whitespace and comments.
+pub fn ppm_read_u32_token(bytes: Vec<u8>, start: u64, field: str) -> Result<PpmToken, BoneError> {
+    let pos: u64 = ppm_skip_ws_and_comments(bytes, start)
+    let n: u64 = bytes.len()
+    if (pos >= n) {
+        return .Err(bone_error_at(.AssetImportFailed, "ppm", "unexpected end of PPM header", pos))
+    }
+    if (!ppm_is_digit(bytes[pos])) {
+        return .Err(bone_error_at(.AssetImportFailed, "ppm", field, pos))
+    }
+    let acc: u64 = 0
+    while (pos < n && ppm_is_digit(bytes[pos])) {
+        let d: u64 = (bytes[pos] - 48).to_u64()
+        if (acc > (PPM_MAX_U32 - d) / 10) {
+            return .Err(bone_error_at(.AssetImportFailed, "ppm", "PPM header integer overflow", pos))
+        }
+        acc = acc * 10 + d
+        pos = pos + 1
+    }
+    .Ok(PpmToken { value: acc.to_u32(), next_offset: pos })
+}
+
+/// Encodes an RGBA8 TextureData into standard binary Netpbm PPM (P6) bytes.
+/// Alpha channel values are discarded because PPM P6 stores 24-bit RGB only.
+pub fn ppm_encode_rgba8(tex: TextureData) -> Result<Vec<u8>, BoneError> {
+    if (tex.width == 0 || tex.height == 0) {
+        return .Err(bone_error(.InvalidArgument, "ppm", "PPM image dimensions must be non-zero"))
+    }
+    let w: u64 = tex.width.to_u64()
+    let h: u64 = tex.height.to_u64()
+    if (w > PPM_MAX_BYTES / 4 / h) {
+        return .Err(bone_error(.BudgetExceeded, "ppm", "PPM image dimensions exceed maximum supported size"))
+    }
+    let pixel_count: u64 = w * h
+    let rgba_len: u64 = pixel_count * 4
+    if (tex.pixels.len() < rgba_len) {
+        return .Err(bone_error_at(.InvalidArgument, "ppm", "RGBA8 pixel buffer is smaller than width * height * 4", tex.pixels.len()))
+    }
+    let out: Vec<u8> = [PPM_MAGIC_P, PPM_MAGIC_6, 10]
+    ppm_push_u32_ascii(mut out, tex.width)
+    out.push(32)
+    ppm_push_u32_ascii(mut out, tex.height)
+    out.push(10)
+    // "255\n"
+    out.push(50)
+    out.push(53)
+    out.push(53)
+    out.push(10)
+    for i in 0..pixel_count {
+        let src: u64 = i * 4
+        out.push(tex.pixels[src])
+        out.push(tex.pixels[src + 1])
+        out.push(tex.pixels[src + 2])
+    }
+    .Ok(out)
+}
+
+/// Decodes binary Netpbm PPM (P6) bytes into RGBA8 TextureData with alpha set to 255.
+/// Supports header comments (`# ...`) and rejects bad magic, maxval != 255, overflow, and truncation.
+pub fn ppm_decode(bytes: Vec<u8>) -> Result<TextureData, BoneError> {
+    let n: u64 = bytes.len()
+    if (n < 3) {
+        return .Err(bone_error_at(.AssetImportFailed, "ppm", "truncated PPM header", n))
+    }
+    if (bytes[0] != PPM_MAGIC_P || bytes[1] != PPM_MAGIC_6) {
+        return .Err(bone_error_at(.UnsupportedFormat, "ppm", "expected binary PPM P6 magic", 0))
+    }
+    if (!ppm_is_whitespace(bytes[2]) && bytes[2] != 35) {
+        return .Err(bone_error_at(.UnsupportedFormat, "ppm", "missing separator after PPM P6 magic", 2))
+    }
+    let w_tok: PpmToken = match (ppm_read_u32_token(bytes, 2, "invalid PPM width")) {
+        .Ok(t) => t
+        .Err(e) => { return .Err(e) }
+    }
+    if (w_tok.value == 0) {
+        return .Err(bone_error_at(.AssetImportFailed, "ppm", "PPM width must be non-zero", w_tok.next_offset))
+    }
+    let h_tok: PpmToken = match (ppm_read_u32_token(bytes, w_tok.next_offset, "invalid PPM height")) {
+        .Ok(t) => t
+        .Err(e) => { return .Err(e) }
+    }
+    if (h_tok.value == 0) {
+        return .Err(bone_error_at(.AssetImportFailed, "ppm", "PPM height must be non-zero", h_tok.next_offset))
+    }
+    let m_tok: PpmToken = match (ppm_read_u32_token(bytes, h_tok.next_offset, "invalid PPM maxval")) {
+        .Ok(t) => t
+        .Err(e) => { return .Err(e) }
+    }
+    if (m_tok.value != PPM_MAXVAL) {
+        return .Err(bone_error_at(.UnsupportedFormat, "ppm", "only PPM P6 maxval 255 is supported", m_tok.next_offset))
+    }
+    // Exactly one whitespace byte separates maxval from raw RGB pixel bytes.
+    let sep_pos: u64 = m_tok.next_offset
+    if (sep_pos >= n || !ppm_is_whitespace(bytes[sep_pos])) {
+        return .Err(bone_error_at(.AssetImportFailed, "ppm", "missing single whitespace byte after PPM maxval", sep_pos))
+    }
+    let body_offset: u64 = sep_pos + 1
+    let w: u64 = w_tok.value.to_u64()
+    let h: u64 = h_tok.value.to_u64()
+    if (w > PPM_MAX_BYTES / 4 / h) {
+        return .Err(bone_error_at(.BudgetExceeded, "ppm", "PPM image dimensions exceed maximum supported size", body_offset))
+    }
+    let pixel_count: u64 = w * h
+    let rgb_len: u64 = pixel_count * 3
+    if (n < body_offset || n - body_offset < rgb_len) {
+        return .Err(bone_error_at(.AssetImportFailed, "ppm", "truncated PPM P6 pixel payload", n))
+    }
+    let out: TextureData = texture_data_empty(w_tok.value, h_tok.value)
+    for i in 0..pixel_count {
+        let src: u64 = body_offset + i * 3
+        let dst: u64 = i * 4
+        out.pixels[dst] = bytes[src]
+        out.pixels[dst + 1] = bytes[src + 1]
+        out.pixels[dst + 2] = bytes[src + 2]
+        out.pixels[dst + 3] = 255
+    }
+    .Ok(out)
+}

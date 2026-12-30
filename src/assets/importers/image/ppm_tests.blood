@@ -1,0 +1,156 @@
+// Bone WP-20 Unit Tests — Netpbm Binary PPM (P6) Image Codec
+
+test "ppm encode and decode round-trip preserves RGB and sets alpha to 255" {
+    let tex: TextureData = texture_data_empty(2, 2)
+    // (0,0) red with alpha 12
+    tex.pixels[0] = 255
+    tex.pixels[1] = 0
+    tex.pixels[2] = 0
+    tex.pixels[3] = 12
+    // (1,0) green with alpha 128
+    tex.pixels[4] = 0
+    tex.pixels[5] = 200
+    tex.pixels[6] = 10
+    tex.pixels[7] = 128
+    // (0,1) blue with alpha 0
+    tex.pixels[8] = 5
+    tex.pixels[9] = 15
+    tex.pixels[10] = 250
+    tex.pixels[11] = 0
+    // (1,1) gray with alpha 77
+    tex.pixels[12] = 100
+    tex.pixels[13] = 101
+    tex.pixels[14] = 102
+    tex.pixels[15] = 77
+
+    let encoded: Vec<u8> = match (ppm_encode_rgba8(tex)) {
+        .Ok(b) => b
+        .Err(_e) => {
+            assert false
+            []
+        }
+    }
+    // Header "P6\n2 2\n255\n" is 11 bytes + 12 bytes RGB = 23 bytes.
+    assert encoded.len() == 23
+    assert encoded[0] == 80
+    assert encoded[1] == 54
+
+    match (ppm_decode(encoded)) {
+        .Ok(dec) => {
+            assert dec.width == 2
+            assert dec.height == 2
+            assert dec.format == .Rgba8Unorm
+            assert dec.pixels.len() == 16
+            // Check RGB preserved and alpha forced to 255 on all pixels.
+            assert dec.pixels[0] == 255
+            assert dec.pixels[1] == 0
+            assert dec.pixels[2] == 0
+            assert dec.pixels[3] == 255
+
+            assert dec.pixels[4] == 0
+            assert dec.pixels[5] == 200
+            assert dec.pixels[6] == 10
+            assert dec.pixels[7] == 255
+
+            assert dec.pixels[8] == 5
+            assert dec.pixels[9] == 15
+            assert dec.pixels[10] == 250
+            assert dec.pixels[11] == 255
+
+            assert dec.pixels[12] == 100
+            assert dec.pixels[13] == 101
+            assert dec.pixels[14] == 102
+            assert dec.pixels[15] == 255
+        }
+        .Err(_e) => { assert false }
+    }
+}
+
+test "ppm decode skips header comments and handles leading hash pixel byte" {
+    // "P6\n# comment\n1 1\n255\n" followed by RGB(35, 10, 20) where 35 is '#'
+    let bytes: Vec<u8> = [
+        80, 54, 10,
+        35, 32, 99, 111, 109, 109, 101, 110, 116, 10,
+        49, 32, 49, 10,
+        50, 53, 53, 10,
+        35, 10, 20
+    ]
+    match (ppm_decode(bytes)) {
+        .Ok(dec) => {
+            assert dec.width == 1
+            assert dec.height == 1
+            assert dec.pixels[0] == 35
+            assert dec.pixels[1] == 10
+            assert dec.pixels[2] == 20
+            assert dec.pixels[3] == 255
+        }
+        .Err(_e) => { assert false }
+    }
+}
+
+test "ppm rejects invalid magic maxval overflow and truncation" {
+    // ASCII P3 magic
+    let bad_magic: Vec<u8> = [80, 51, 10, 49, 32, 49, 10, 50, 53, 53, 10, 0, 0, 0]
+    match (ppm_decode(bad_magic)) {
+        .Ok(_t) => { assert false }
+        .Err(e) => { assert e.kind == .UnsupportedFormat }
+    }
+
+    // maxval != 255 (here 100)
+    let bad_maxval: Vec<u8> = [80, 54, 10, 49, 32, 49, 10, 49, 48, 48, 10, 0, 0, 0]
+    match (ppm_decode(bad_maxval)) {
+        .Ok(_t) => { assert false }
+        .Err(e) => { assert e.kind == .UnsupportedFormat }
+    }
+
+    // maxval == 65535
+    let maxval_16: Vec<u8> = [80, 54, 10, 49, 32, 49, 10, 54, 53, 53, 51, 53, 10, 0, 0, 0]
+    match (ppm_decode(maxval_16)) {
+        .Ok(_t) => { assert false }
+        .Err(e) => { assert e.kind == .UnsupportedFormat }
+    }
+
+    // Truncated payload (declares 2x1 = 6 RGB bytes, provides only 4)
+    let truncated: Vec<u8> = [80, 54, 10, 50, 32, 49, 10, 50, 53, 53, 10, 1, 2, 3, 4]
+    match (ppm_decode(truncated)) {
+        .Ok(_t) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+
+    // Zero dimension
+    let zero_w: Vec<u8> = [80, 54, 10, 48, 32, 49, 10, 50, 53, 53, 10]
+    match (ppm_decode(zero_w)) {
+        .Ok(_t) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+
+    // u32 overflow in width ("99999999999")
+    let overflow_w: Vec<u8> = [
+        80, 54, 10,
+        57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 32, 49, 10,
+        50, 53, 53, 10
+    ]
+    match (ppm_decode(overflow_w)) {
+        .Ok(_t) => { assert false }
+        .Err(e) => { assert e.kind == .AssetImportFailed }
+    }
+
+    // Encode rejects zero dimension and short pixel buffer
+    let empty_tex: TextureData = texture_data_empty(0, 2)
+    match (ppm_encode_rgba8(empty_tex)) {
+        .Ok(_b) => { assert false }
+        .Err(e) => { assert e.kind == .InvalidArgument }
+    }
+    let short_tex: TextureData = TextureData {
+        width: 2
+        height: 2
+        format: .Rgba8Unorm
+        generate_mipmaps: false
+        pixels: [1, 2, 3]
+        mipmaps: []
+    }
+    match (ppm_encode_rgba8(short_tex)) {
+        .Ok(_b) => { assert false }
+        .Err(e) => { assert e.kind == .InvalidArgument }
+    }
+}
