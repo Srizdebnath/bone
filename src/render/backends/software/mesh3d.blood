@@ -1,0 +1,426 @@
+// Bone Render — Software 3D Mesh Rasterizer & Matrix Math
+// Implements FR-REN-004 (software backend), FR-REN-007 (Lambert diffuse + ambient, A2),
+// and FR-REN-010 (per-frame stats accounting).
+
+pub const SW3D_PI: f32 = 3.14159265
+pub const SW3D_TWO_PI: f32 = 6.2831853
+pub const SW3D_HALF_PI: f32 = 1.5707963
+pub const SW3D_DEG_TO_RAD: f32 = 0.017453292
+pub const SW3D_NEAR_EPS: f32 = 0.0001
+
+/// Column-major 4x4 transformation matrix stored in a 16-element Vec<f32>.
+/// Element at (col, row) is located at index `col * 4 + row`.
+/// Kept non-Copy to avoid large value copies (> 64 bytes).
+pub struct SwMat4 {
+    pub m: Vec<f32>
+}
+
+fn sw3d_floor_to_i32(v: f32) -> i32 {
+    let i = v.to_i32()
+    if (i.to_f32() > v) {
+        i - 1
+    } else {
+        i
+    }
+}
+
+fn sw3d_ceil_to_i32(v: f32) -> i32 {
+    let i = v.to_i32()
+    if (i.to_f32() < v) {
+        i + 1
+    } else {
+        i
+    }
+}
+
+fn sw3d_min3_f32(a: f32, b: f32, c: f32) -> f32 {
+    let m = if (a < b) { a } else { b }
+    if (m < c) { m } else { c }
+}
+
+fn sw3d_max3_f32(a: f32, b: f32, c: f32) -> f32 {
+    let m = if (a > b) { a } else { b }
+    if (m > c) { m } else { c }
+}
+
+fn sw3d_sqrt_f32(x: f32) -> f32 {
+    if (x <= 0.0) {
+        return 0.0
+    }
+    let g = if (x > 1.0) { x * 0.5 } else { 1.0 }
+    let i: u32 = 0
+    while (i < 8) {
+        g = 0.5 * (g + x / g)
+        i += 1
+    }
+    g
+}
+
+fn sw3d_wrap_angle(rad: f32) -> f32 {
+    let x = rad
+    while (x > SW3D_PI) {
+        x -= SW3D_TWO_PI
+    }
+    while (x < -SW3D_PI) {
+        x += SW3D_TWO_PI
+    }
+    x
+}
+
+/// Deterministic Taylor approximation of sin(rad) in pure Blood f32.
+fn sw3d_sin_f32(rad: f32) -> f32 {
+    let x = sw3d_wrap_angle(rad)
+    let x2 = x * x
+    let x3 = x2 * x
+    let x5 = x3 * x2
+    let x7 = x5 * x2
+    x - x3 / 6.0 + x5 / 120.0 - x7 / 5040.0
+}
+
+/// Deterministic Taylor approximation of cos(rad) in pure Blood f32.
+fn sw3d_cos_f32(rad: f32) -> f32 {
+    let x = sw3d_wrap_angle(rad)
+    let x2 = x * x
+    let x4 = x2 * x2
+    let x6 = x4 * x2
+    1.0 - x2 / 2.0 + x4 / 24.0 - x6 / 720.0
+}
+
+fn sw3d_tan_f32(rad: f32) -> f32 {
+    let c = sw3d_cos_f32(rad)
+    if (c > -0.0001 && c < 0.0001) {
+        if (rad >= 0.0) { return 10000.0 } else { return -10000.0 }
+    }
+    sw3d_sin_f32(rad) / c
+}
+
+fn sw3d_mat4_zero() -> SwMat4 {
+    let data: Vec<f32> = Vec.filled(16, 0.0)
+    SwMat4 { m: data }
+}
+
+/// Returns the 4x4 identity matrix.
+pub fn sw3d_mat4_identity() -> SwMat4 {
+    let mat = sw3d_mat4_zero()
+    mat.m[0] = 1.0
+    mat.m[5] = 1.0
+    mat.m[10] = 1.0
+    mat.m[15] = 1.0
+    mat
+}
+
+/// Builds a right-handed perspective projection matrix mapping depth [-near, -far] to [0, 1].
+pub fn sw3d_mat4_perspective(fov_y_deg: f32, aspect: f32, near: f32, far: f32) -> SwMat4 {
+    let clamped_fov = render_clamp_f32(fov_y_deg, 1.0, 179.0)
+    let safe_aspect = if (aspect > 0.0001) { aspect } else { 1.0 }
+    let safe_near = if (near > 0.0001) { near } else { 0.0001 }
+    let safe_far = if (far > safe_near + 0.0001) { far } else { safe_near + 1.0 }
+
+    let half_fov_rad = clamped_fov * SW3D_DEG_TO_RAD * 0.5
+    let f = 1.0 / sw3d_tan_f32(half_fov_rad)
+    let nf = safe_near - safe_far
+
+    let mat = sw3d_mat4_zero()
+    mat.m[0] = f / safe_aspect
+    mat.m[5] = f
+    mat.m[10] = safe_far / nf
+    mat.m[11] = -1.0
+    mat.m[14] = (safe_far * safe_near) / nf
+    mat
+}
+
+/// Builds a right-handed orthographic projection matrix mapping depth [-near, -far] to [0, 1].
+pub fn sw3d_mat4_ortho(
+    left: f32,
+    right: f32,
+    bottom: f32,
+    top: f32,
+    near: f32,
+    far: f32,
+) -> SwMat4 {
+    let rl = if (right - left == 0.0) { 1.0 } else { right - left }
+    let tb = if (top - bottom == 0.0) { 1.0 } else { top - bottom }
+    let fn_diff = if (far - near == 0.0) { 1.0 } else { far - near }
+
+    let mat = sw3d_mat4_zero()
+    mat.m[0] = 2.0 / rl
+    mat.m[5] = 2.0 / tb
+    mat.m[10] = -1.0 / fn_diff
+    mat.m[12] = -(right + left) / rl
+    mat.m[13] = -(top + bottom) / tb
+    mat.m[14] = -near / fn_diff
+    mat.m[15] = 1.0
+    mat
+}
+
+/// Builds a 4x4 translation matrix.
+pub fn sw3d_mat4_translation(tx: f32, ty: f32, tz: f32) -> SwMat4 {
+    let mat = sw3d_mat4_identity()
+    mat.m[12] = tx
+    mat.m[13] = ty
+    mat.m[14] = tz
+    mat
+}
+
+/// Multiplies two column-major 4x4 matrices (`a * b`).
+pub fn sw3d_mat4_mul(a: SwMat4, b: SwMat4) -> SwMat4 {
+    let out = sw3d_mat4_zero()
+    let col: u64 = 0
+    while (col < 4) {
+        let row: u64 = 0
+        while (row < 4) {
+            let sum: f32 = 0.0
+            let k: u64 = 0
+            while (k < 4) {
+                sum += a.m[k * 4 + row] * b.m[col * 4 + k]
+                k += 1
+            }
+            out.m[col * 4 + row] = sum
+            row += 1
+        }
+        col += 1
+    }
+    out
+}
+
+/// Transforms a 3D point `(p.x, p.y, p.z, 1.0)` by a column-major 4x4 matrix.
+/// Returns the resulting clip-space/homogeneous Vec4.
+pub fn sw3d_mat4_transform_point(mat: SwMat4, p: Vec3) -> Vec4 {
+    let x = mat.m[0] * p.x + mat.m[4] * p.y + mat.m[8] * p.z + mat.m[12]
+    let y = mat.m[1] * p.x + mat.m[5] * p.y + mat.m[9] * p.z + mat.m[13]
+    let z = mat.m[2] * p.x + mat.m[6] * p.y + mat.m[10] * p.z + mat.m[14]
+    let w = mat.m[3] * p.x + mat.m[7] * p.y + mat.m[11] * p.z + mat.m[15]
+    vec4(x, y, z, w)
+}
+
+fn sw3d_push_quad(
+    mut mesh: MeshData,
+    p0: Vec3,
+    p1: Vec3,
+    p2: Vec3,
+    p3: Vec3,
+    n: Vec3,
+) {
+    let base = mesh.vertices.len().to_u32()
+    mesh.vertices.push(Vertex3D { px: p0.x, py: p0.y, pz: p0.z, nx: n.x, ny: n.y, nz: n.z, u: 0.0, v: 0.0 })
+    mesh.vertices.push(Vertex3D { px: p1.x, py: p1.y, pz: p1.z, nx: n.x, ny: n.y, nz: n.z, u: 1.0, v: 0.0 })
+    mesh.vertices.push(Vertex3D { px: p2.x, py: p2.y, pz: p2.z, nx: n.x, ny: n.y, nz: n.z, u: 1.0, v: 1.0 })
+    mesh.vertices.push(Vertex3D { px: p3.x, py: p3.y, pz: p3.z, nx: n.x, ny: n.y, nz: n.z, u: 0.0, v: 1.0 })
+    mesh.indices.push(base)
+    mesh.indices.push(base + 1)
+    mesh.indices.push(base + 2)
+    mesh.indices.push(base)
+    mesh.indices.push(base + 2)
+    mesh.indices.push(base + 3)
+}
+
+/// Builds a centered 1x1x1 unit cube MeshData (24 vertices, 36 indices, CCW outward winding).
+pub fn sw3d_make_unit_cube_mesh() -> MeshData {
+    let mesh = mesh_data_empty()
+    let h: f32 = 0.5
+    // +Z front face
+    sw3d_push_quad(mut mesh, vec3(-h, -h, h), vec3(h, -h, h), vec3(h, h, h), vec3(-h, h, h), vec3(0.0, 0.0, 1.0))
+    // -Z back face
+    sw3d_push_quad(mut mesh, vec3(h, -h, -h), vec3(-h, -h, -h), vec3(-h, h, -h), vec3(h, h, -h), vec3(0.0, 0.0, -1.0))
+    // +X right face
+    sw3d_push_quad(mut mesh, vec3(h, -h, h), vec3(h, -h, -h), vec3(h, h, -h), vec3(h, h, h), vec3(1.0, 0.0, 0.0))
+    // -X left face
+    sw3d_push_quad(mut mesh, vec3(-h, -h, -h), vec3(-h, -h, h), vec3(-h, h, h), vec3(-h, h, -h), vec3(-1.0, 0.0, 0.0))
+    // +Y top face
+    sw3d_push_quad(mut mesh, vec3(-h, h, h), vec3(h, h, h), vec3(h, h, -h), vec3(-h, h, -h), vec3(0.0, 1.0, 0.0))
+    // -Y bottom face
+    sw3d_push_quad(mut mesh, vec3(-h, -h, -h), vec3(h, -h, -h), vec3(h, -h, h), vec3(-h, -h, h), vec3(0.0, -1.0, 0.0))
+    mesh
+}
+
+fn sw3d_shade_vertex_fragment(
+    albedo: Color4,
+    ambient: Color4,
+    normal: Vec3,
+    frag_pos: Vec3,
+    light: LightDesc,
+    light_pos_or_dir: Vec3,
+) -> Rgba8 {
+    let l_dir = match (light.kind) {
+        .Directional => light_pos_or_dir
+        .Point => vec3_sub(light_pos_or_dir, frag_pos)
+        .Spot => vec3_sub(light_pos_or_dir, frag_pos)
+    }
+    let dist = match (light.kind) {
+        .Directional => 0.0
+        .Point => sw3d_sqrt_f32(vec3_len_sq(l_dir))
+        .Spot => sw3d_sqrt_f32(vec3_len_sq(l_dir))
+    }
+    let diff = lambert_shade_desc(albedo, normal, l_dir, light, dist, 0.0)
+    let r = render_clamp_f32(diff.r + albedo.r * ambient.r, 0.0, 1.0)
+    let g = render_clamp_f32(diff.g + albedo.g * ambient.g, 0.0, 1.0)
+    let b = render_clamp_f32(diff.b + albedo.b * ambient.b, 0.0, 1.0)
+    let a = render_clamp_f32(albedo.a, 0.0, 1.0)
+    color4_to_rgba8(color4(r, g, b, a))
+}
+
+/// Rasterizes an indexed 3D triangle mesh into the software framebuffer.
+/// Performs clip-space near-plane rejection, perspective divide, viewport mapping,
+/// backface culling (CCW front-facing), barycentric depth interpolation (Less test),
+/// and Lambert diffuse + ambient shading. Updates FrameStats (FR-REN-010).
+pub fn sw3d_rasterize_mesh(
+    mut fb: Framebuffer,
+    mesh: MeshData,
+    mvp: SwMat4,
+    albedo: Color4,
+    ambient: Color4,
+    light: LightDesc,
+    light_pos_or_dir: Vec3,
+) {
+    if (fb.width == 0 || fb.height == 0) {
+        return
+    }
+    let idx_count = mesh.indices.len()
+    let vtx_count = mesh.vertices.len()
+    if (idx_count < 3 || vtx_count == 0) {
+        return
+    }
+
+    let fb_w = fb.width.to_f32()
+    let fb_h = fb.height.to_f32()
+    let max_x = fb.width.to_i32() - 1
+    let max_y = fb.height.to_i32() - 1
+    let drawn_tris: u64 = 0
+
+    let i: u64 = 0
+    while (i + 2 < idx_count) {
+        let i0 = mesh.indices[i].to_u64()
+        let i1 = mesh.indices[i + 1].to_u64()
+        let i2 = mesh.indices[i + 2].to_u64()
+        i += 3
+
+        if (i0 >= vtx_count || i1 >= vtx_count || i2 >= vtx_count) {
+            continue
+        }
+
+        let v0 = mesh.vertices[i0]
+        let v1 = mesh.vertices[i1]
+        let v2 = mesh.vertices[i2]
+
+        let p0 = vec3(v0.px, v0.py, v0.pz)
+        let p1 = vec3(v1.px, v1.py, v1.pz)
+        let p2 = vec3(v2.px, v2.py, v2.pz)
+
+        let c0 = sw3d_mat4_transform_point(mvp, p0)
+        let c1 = sw3d_mat4_transform_point(mvp, p1)
+        let c2 = sw3d_mat4_transform_point(mvp, p2)
+
+        // Near-plane / behind-camera clip reject.
+        if (c0.w <= SW3D_NEAR_EPS || c1.w <= SW3D_NEAR_EPS || c2.w <= SW3D_NEAR_EPS) {
+            continue
+        }
+
+        let inv_w0 = 1.0 / c0.w
+        let inv_w1 = 1.0 / c1.w
+        let inv_w2 = 1.0 / c2.w
+
+        let z0 = c0.z * inv_w0
+        let z1 = c1.z * inv_w1
+        let z2 = c2.z * inv_w2
+
+        if ((z0 < 0.0 && z1 < 0.0 && z2 < 0.0) || (z0 > 1.0 && z1 > 1.0 && z2 > 1.0)) {
+            continue
+        }
+
+        // Perspective divide and viewport mapping (Y down in framebuffer).
+        let sx0 = (c0.x * inv_w0 * 0.5 + 0.5) * fb_w
+        let sy0 = (1.0 - (c0.y * inv_w0 * 0.5 + 0.5)) * fb_h
+        let sx1 = (c1.x * inv_w1 * 0.5 + 0.5) * fb_w
+        let sy1 = (1.0 - (c1.y * inv_w1 * 0.5 + 0.5)) * fb_h
+        let sx2 = (c2.x * inv_w2 * 0.5 + 0.5) * fb_w
+        let sy2 = (1.0 - (c2.y * inv_w2 * 0.5 + 0.5)) * fb_h
+
+        // Backface culling: in Y-down screen space, CCW front-facing triangles have negative area.
+        let area = sw_edge_function(sx0, sy0, sx1, sy1, sx2, sy2)
+        if (area >= 0.0) {
+            continue
+        }
+
+        // Swap vertices 1 and 2 to get positive area for top-left edge rule.
+        let tx1 = sx2
+        let ty1 = sy2
+        let tz1 = z2
+        let tx2 = sx1
+        let ty2 = sy1
+        let tz2 = z1
+        let n0 = vec3(v0.nx, v0.ny, v0.nz)
+        let n1 = vec3(v2.nx, v2.ny, v2.nz)
+        let n2 = vec3(v1.nx, v1.ny, v1.nz)
+        let wp0 = p0
+        let wp1 = p2
+        let wp2 = p1
+        let pos_area = -area
+        let inv_area = 1.0 / pos_area
+
+        let raw_min_x = sw3d_floor_to_i32(sw3d_min3_f32(sx0, tx1, tx2))
+        let raw_min_y = sw3d_floor_to_i32(sw3d_min3_f32(sy0, ty1, ty2))
+        let raw_max_x = sw3d_ceil_to_i32(sw3d_max3_f32(sx0, tx1, tx2))
+        let raw_max_y = sw3d_ceil_to_i32(sw3d_max3_f32(sy0, ty1, ty2))
+
+        let min_x = if (raw_min_x < 0) { 0 } else { raw_min_x }
+        let min_y = if (raw_min_y < 0) { 0 } else { raw_min_y }
+        let end_x = if (raw_max_x > max_x) { max_x } else { raw_max_x }
+        let end_y = if (raw_max_y > max_y) { max_y } else { raw_max_y }
+
+        if (min_x > end_x || min_y > end_y) {
+            continue
+        }
+
+        let tl0 = sw_is_top_left_edge(tx1, ty1, tx2, ty2)
+        let tl1 = sw_is_top_left_edge(tx2, ty2, sx0, sy0)
+        let tl2 = sw_is_top_left_edge(sx0, sy0, tx1, ty1)
+
+        let py = min_y
+        while (py <= end_y) {
+            let sample_y = py.to_f32() + 0.5
+            let px = min_x
+            while (px <= end_x) {
+                let sample_x = px.to_f32() + 0.5
+                let e0 = sw_edge_function(tx1, ty1, tx2, ty2, sample_x, sample_y)
+                let e1 = sw_edge_function(tx2, ty2, sx0, sy0, sample_x, sample_y)
+                let e2 = sw_edge_function(sx0, sy0, tx1, ty1, sample_x, sample_y)
+
+                let inside0 = (e0 > 0.0) || (e0 == 0.0 && tl0)
+                let inside1 = (e1 > 0.0) || (e1 == 0.0 && tl1)
+                let inside2 = (e2 > 0.0) || (e2 == 0.0 && tl2)
+
+                if (inside0 && inside1 && inside2) {
+                    let w0 = e0 * inv_area
+                    let w1 = e1 * inv_area
+                    let w2 = e2 * inv_area
+                    let z = w0 * z0 + w1 * tz1 + w2 * tz2
+                    if (z >= 0.0 && z <= 1.0) {
+                        let nx = w0 * n0.x + w1 * n1.x + w2 * n2.x
+                        let ny = w0 * n0.y + w1 * n1.y + w2 * n2.y
+                        let nz = w0 * n0.z + w1 * n1.z + w2 * n2.z
+                        let fx = w0 * wp0.x + w1 * wp1.x + w2 * wp2.x
+                        let fy = w0 * wp0.y + w1 * wp1.y + w2 * wp2.y
+                        let fz = w0 * wp0.z + w1 * wp1.z + w2 * wp2.z
+                        let col = sw3d_shade_vertex_fragment(
+                            albedo,
+                            ambient,
+                            vec3(nx, ny, nz),
+                            vec3(fx, fy, fz),
+                            light,
+                            light_pos_or_dir,
+                        )
+                        let _ = framebuffer_set_pixel_depth(mut fb, px, py, z, col)
+                    }
+                }
+                px += 1
+            }
+            py += 1
+        }
+
+        drawn_tris += 1
+    }
+
+    fb.stats.draw_calls += 1
+    fb.stats.triangles += drawn_tris
+    fb.stats.vertices += drawn_tris * 3
+}
