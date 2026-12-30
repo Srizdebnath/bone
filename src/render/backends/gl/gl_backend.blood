@@ -1,0 +1,240 @@
+// Bone Render — OpenGL 3.3+ Backend (FR-REN-001, FR-REN-003, FR-REN-005, FR-REN-010)
+// Provides OpenGL 3.3 core configuration, GLSL 330 core shaders for Sprite2D and
+// Mesh3DLambert, redundant-switch-suppressing state cache, and checked initialization.
+
+pub const GL_VERSION_MAJOR: u32 = 3
+pub const GL_VERSION_MINOR: u32 = 3
+
+/// GLSL 330 core vertex shader for batched 2D sprites (FR-REN-003, FR-REN-006).
+pub const GL_SHADER_SPRITE2D_VERT: str = "#version 330 core\nlayout(location = 0) in vec2 a_pos;\nlayout(location = 1) in vec2 a_uv;\nlayout(location = 2) in vec4 a_color;\nuniform mat4 u_view_proj;\nout vec2 v_uv;\nout vec4 v_color;\nvoid main() {\n    v_uv = a_uv;\n    v_color = a_color;\n    gl_Position = u_view_proj * vec4(a_pos, 0.0, 1.0);\n}\n"
+
+/// GLSL 330 core fragment shader for batched 2D sprites (FR-REN-003, FR-REN-006).
+pub const GL_SHADER_SPRITE2D_FRAG: str = "#version 330 core\nin vec2 v_uv;\nin vec4 v_color;\nuniform sampler2D u_tex;\nout vec4 o_color;\nvoid main() {\n    o_color = texture(u_tex, v_uv) * v_color;\n}\n"
+
+/// GLSL 330 core vertex shader for Lambert-lit 3D meshes (FR-REN-003, FR-REN-007).
+pub const GL_SHADER_MESH3D_LAMBERT_VERT: str = "#version 330 core\nlayout(location = 0) in vec3 a_pos;\nlayout(location = 1) in vec3 a_normal;\nlayout(location = 2) in vec2 a_uv;\nuniform mat4 u_model;\nuniform mat4 u_view_proj;\nout vec3 v_normal;\nout vec2 v_uv;\nvoid main() {\n    v_normal = mat3(u_model) * a_normal;\n    v_uv = a_uv;\n    gl_Position = u_view_proj * u_model * vec4(a_pos, 1.0);\n}\n"
+
+/// GLSL 330 core fragment shader for Lambert-lit 3D meshes (FR-REN-003, FR-REN-007).
+pub const GL_SHADER_MESH3D_LAMBERT_FRAG: str = "#version 330 core\nin vec3 v_normal;\nin vec2 v_uv;\nuniform vec4 u_albedo;\nuniform vec3 u_light_dir;\nuniform vec3 u_light_color;\nuniform float u_light_intensity;\nuniform float u_ambient;\nout vec4 o_color;\nvoid main() {\n    vec3 n = normalize(v_normal);\n    float ndl = max(dot(n, normalize(u_light_dir)), 0.0);\n    vec3 lighting = vec3(u_ambient) + u_light_color * (ndl * u_light_intensity);\n    o_color = vec4(u_albedo.rgb * lighting, u_albedo.a);\n}\n"
+
+/// Shader pipeline kind supported by the OpenGL 3.3+ backend.
+@derive(Copy, Eq)
+pub enum GlShaderKind {
+    Sprite2D
+    Mesh3DLambert
+}
+
+/// GLSL 330 core vertex + fragment source pair.
+pub struct GlShaderProgramDesc {
+    pub kind: GlShaderKind
+    pub name: str
+    pub version_major: u32
+    pub version_minor: u32
+    pub vertex_src: str
+    pub fragment_src: str
+}
+
+/// Returns the Sprite2D GLSL 330 core shader program descriptor.
+pub fn gl_sprite2d_program_desc() -> GlShaderProgramDesc {
+    GlShaderProgramDesc {
+        kind: .Sprite2D
+        name: "sprite2d_glsl330"
+        version_major: GL_VERSION_MAJOR
+        version_minor: GL_VERSION_MINOR
+        vertex_src: GL_SHADER_SPRITE2D_VERT
+        fragment_src: GL_SHADER_SPRITE2D_FRAG
+    }
+}
+
+/// Returns the Mesh3DLambert GLSL 330 core shader program descriptor.
+pub fn gl_mesh3d_lambert_program_desc() -> GlShaderProgramDesc {
+    GlShaderProgramDesc {
+        kind: .Mesh3DLambert
+        name: "mesh3d_lambert_glsl330"
+        version_major: GL_VERSION_MAJOR
+        version_minor: GL_VERSION_MINOR
+        vertex_src: GL_SHADER_MESH3D_LAMBERT_VERT
+        fragment_src: GL_SHADER_MESH3D_LAMBERT_FRAG
+    }
+}
+
+/// Returns true when both shader stages of the descriptor are non-empty.
+pub fn gl_shader_program_non_empty(desc: GlShaderProgramDesc) -> bool {
+    desc.vertex_src != "" && desc.fragment_src != ""
+}
+
+/// OpenGL 3.3+ backend configuration derived from RendererConfig.
+@derive(Copy, Eq)
+pub struct GlConfig {
+    pub major_version: u32
+    pub minor_version: u32
+    pub core_profile: bool
+    pub vsync: bool
+    pub headless: bool
+    pub width: u32
+    pub height: u32
+}
+
+/// Builds an OpenGL 3.3 core configuration from a shared RendererConfig.
+pub fn gl_config_from_renderer(cfg: RendererConfig) -> GlConfig {
+    GlConfig {
+        major_version: GL_VERSION_MAJOR
+        minor_version: GL_VERSION_MINOR
+        core_profile: true
+        vsync: cfg.vsync
+        headless: cfg.headless
+        width: cfg.width
+        height: cfg.height
+    }
+}
+
+/// Returns a default 1280x720 OpenGL 3.3 core configuration.
+pub fn gl_config_default() -> GlConfig {
+    gl_config_from_renderer(renderer_config_default())
+}
+
+/// Cached OpenGL object bindings with redundant-switch suppression counters.
+@derive(Copy, Eq)
+pub struct GlStateCache {
+    pub bound_program: u32
+    pub bound_vao: u32
+    pub bound_fbo: u32
+    pub bound_texture: u32
+    pub applied_switches: u64
+    pub suppressed_switches: u64
+}
+
+/// Creates a cleared OpenGL state cache (all bindings set to 0).
+pub fn gl_state_cache_new() -> GlStateCache {
+    GlStateCache {
+        bound_program: 0
+        bound_vao: 0
+        bound_fbo: 0
+        bound_texture: 0
+        applied_switches: 0
+        suppressed_switches: 0
+    }
+}
+
+/// Resets cached bindings and counters at frame boundaries or context loss.
+pub fn gl_state_cache_reset(mut cache: GlStateCache) {
+    cache.bound_program = 0
+    cache.bound_vao = 0
+    cache.bound_fbo = 0
+    cache.bound_texture = 0
+    cache.applied_switches = 0
+    cache.suppressed_switches = 0
+}
+
+/// Binds a shader program if it differs from the currently cached program.
+/// Returns true if an actual state switch occurred, false if suppressed.
+pub fn gl_bind_program(mut cache: GlStateCache, program: u32) -> bool {
+    if (cache.bound_program == program) {
+        cache.suppressed_switches += 1
+        return false
+    }
+    cache.bound_program = program
+    cache.applied_switches += 1
+    true
+}
+
+/// Binds a vertex array object if it differs from the currently cached VAO.
+/// Returns true if an actual state switch occurred, false if suppressed.
+pub fn gl_bind_vao(mut cache: GlStateCache, vao: u32) -> bool {
+    if (cache.bound_vao == vao) {
+        cache.suppressed_switches += 1
+        return false
+    }
+    cache.bound_vao = vao
+    cache.applied_switches += 1
+    true
+}
+
+/// Binds a framebuffer object if it differs from the currently cached FBO.
+/// Returns true if an actual state switch occurred, false if suppressed.
+pub fn gl_bind_fbo(mut cache: GlStateCache, fbo: u32) -> bool {
+    if (cache.bound_fbo == fbo) {
+        cache.suppressed_switches += 1
+        return false
+    }
+    cache.bound_fbo = fbo
+    cache.applied_switches += 1
+    true
+}
+
+/// Binds a texture if it differs from the currently cached texture object.
+/// Returns true if an actual state switch occurred, false if suppressed.
+pub fn gl_bind_texture(mut cache: GlStateCache, texture: u32) -> bool {
+    if (cache.bound_texture == texture) {
+        cache.suppressed_switches += 1
+        return false
+    }
+    cache.bound_texture = texture
+    cache.applied_switches += 1
+    true
+}
+
+/// OpenGL 3.3+ backend runtime state.
+pub struct GlBackend {
+    pub config: GlConfig
+    pub state: GlStateCache
+    pub sprite_program: GlShaderProgramDesc
+    pub mesh_program: GlShaderProgramDesc
+    pub stats: FrameStats
+    pub initialized: bool
+}
+
+/// Attempts to initialize the OpenGL 3.3+ backend (FR-REN-003, FR-REN-005).
+/// Returns a typed BackendInitFailed error if forced to fail, the driver is
+/// unavailable, or the requested framebuffer dimensions are zero.
+pub fn gl_try_init(cfg: RendererConfig, driver_available: bool) -> Result<GlBackend, BoneError> {
+    if (cfg.force_init_failure) {
+        return .Err(bone_error(
+            .BackendInitFailed,
+            "render.gl",
+            "OpenGL 3.3+ initialization forced to fail by config",
+        ))
+    }
+    if (!driver_available) {
+        return .Err(bone_error(
+            .BackendInitFailed,
+            "render.gl",
+            "OpenGL 3.3+ driver unavailable",
+        ))
+    }
+    if (cfg.width == 0 || cfg.height == 0) {
+        return .Err(bone_error(
+            .InvalidArgument,
+            "render.gl",
+            "OpenGL 3.3+ viewport dimensions must be non-zero",
+        ))
+    }
+
+    .Ok(GlBackend {
+        config: gl_config_from_renderer(cfg)
+        state: gl_state_cache_new()
+        sprite_program: gl_sprite2d_program_desc()
+        mesh_program: gl_mesh3d_lambert_program_desc()
+        stats: frame_stats_new(.OpenGL)
+        initialized: true
+    })
+}
+
+/// Resets per-frame stats and state-cache counters for a new OpenGL frame.
+pub fn gl_begin_frame(mut backend: GlBackend) {
+    backend.stats = frame_stats_new(.OpenGL)
+    gl_state_cache_reset(mut backend.state)
+}
+
+/// Begins an OpenGL frame and records fallback metadata in FrameStats (FR-REN-005, FR-REN-010).
+pub fn gl_begin_frame_with_selection(mut backend: GlBackend, selection: BackendSelection) {
+    backend.stats = frame_stats_new(.OpenGL)
+    backend.stats.fallback_occurred = selection.fallback_occurred
+    backend.stats.fallback_reason = selection.fallback_reason.clone()
+    gl_state_cache_reset(mut backend.state)
+}
+
+/// Updates frame statistics from the state cache at the end of a frame.
+pub fn gl_end_frame(mut backend: GlBackend) {
+    backend.stats.pipeline_switches = backend.state.applied_switches.to_u32()
+}

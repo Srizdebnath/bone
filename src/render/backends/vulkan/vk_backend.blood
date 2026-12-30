@@ -1,0 +1,201 @@
+// Bone Render — Vulkan 1.x Backend (FR-REN-001, FR-REN-002, FR-REN-005, FR-REN-010)
+// Provides Vulkan 1.x configuration (FRAMES_IN_FLIGHT = 2, 2 descriptor set layout
+// descriptors, headless VkImage vs swapchain mode, out-of-date resize state flag),
+// frame-in-flight cycling, and checked initialization.
+
+pub const VK_FRAMES_IN_FLIGHT: u32 = 2
+pub const VK_DESCRIPTOR_SET_LAYOUT_COUNT: u32 = 2
+
+/// Presentation/render-target mode for Vulkan 1.x (FR-REN-002).
+@derive(Copy, Eq)
+pub enum VkSurfaceMode {
+    Swapchain
+    HeadlessImage
+}
+
+/// Descriptor binding category used in Vulkan descriptor set layouts.
+@derive(Copy, Eq)
+pub enum VkDescriptorKind {
+    UniformBuffer
+    CombinedImageSampler
+}
+
+/// Descriptor set layout descriptor matching the Bone renderer's 2-set convention:
+/// set 0 = global per-frame camera/light uniforms, set 1 = per-material/sprite resources.
+pub struct VkDescriptorSetLayoutDesc {
+    pub set_index: u32
+    pub name: str
+    pub binding_count: u32
+    pub primary_binding_kind: VkDescriptorKind
+    pub visible_vertex: bool
+    pub visible_fragment: bool
+}
+
+/// Returns set 0 descriptor set layout descriptor (global frame uniforms).
+pub fn vk_global_descriptor_layout() -> VkDescriptorSetLayoutDesc {
+    VkDescriptorSetLayoutDesc {
+        set_index: 0
+        name: "global_frame_set"
+        binding_count: 1
+        primary_binding_kind: .UniformBuffer
+        visible_vertex: true
+        visible_fragment: true
+    }
+}
+
+/// Returns set 1 descriptor set layout descriptor (material/sprite texture & params).
+pub fn vk_material_descriptor_layout() -> VkDescriptorSetLayoutDesc {
+    VkDescriptorSetLayoutDesc {
+        set_index: 1
+        name: "material_sampler_set"
+        binding_count: 2
+        primary_binding_kind: .CombinedImageSampler
+        visible_vertex: false
+        visible_fragment: true
+    }
+}
+
+/// Vulkan 1.x backend configuration derived from RendererConfig.
+@derive(Copy, Eq)
+pub struct VkConfig {
+    pub frames_in_flight: u32
+    pub descriptor_set_layout_count: u32
+    pub surface_mode: VkSurfaceMode
+    pub vsync: bool
+    pub width: u32
+    pub height: u32
+}
+
+/// Builds a Vulkan 1.x configuration from a shared RendererConfig.
+/// Uses HeadlessImage when `cfg.headless` is true, otherwise Swapchain.
+pub fn vk_config_from_renderer(cfg: RendererConfig) -> VkConfig {
+    let mode: VkSurfaceMode = if (cfg.headless) { .HeadlessImage } else { .Swapchain }
+    VkConfig {
+        frames_in_flight: VK_FRAMES_IN_FLIGHT
+        descriptor_set_layout_count: VK_DESCRIPTOR_SET_LAYOUT_COUNT
+        surface_mode: mode
+        vsync: cfg.vsync
+        width: cfg.width
+        height: cfg.height
+    }
+}
+
+/// Returns a default 1280x720 Vulkan 1.x swapchain configuration.
+pub fn vk_config_default() -> VkConfig {
+    vk_config_from_renderer(renderer_config_default())
+}
+
+/// Vulkan 1.x backend runtime state.
+pub struct VkBackend {
+    pub config: VkConfig
+    pub global_layout: VkDescriptorSetLayoutDesc
+    pub material_layout: VkDescriptorSetLayoutDesc
+    pub current_frame: u32
+    pub frame_number: u64
+    pub swapchain_out_of_date: bool
+    pub stats: FrameStats
+    pub initialized: bool
+}
+
+/// Attempts to initialize the Vulkan 1.x backend (FR-REN-002, FR-REN-005).
+/// Returns a typed BackendInitFailed error if forced to fail, the loader is
+/// unavailable, or the requested extent dimensions are zero.
+pub fn vk_try_init(cfg: RendererConfig, loader_available: bool) -> Result<VkBackend, BoneError> {
+    if (cfg.force_init_failure) {
+        return .Err(bone_error(
+            .BackendInitFailed,
+            "render.vulkan",
+            "Vulkan 1.x initialization forced to fail by config",
+        ))
+    }
+    if (!loader_available) {
+        return .Err(bone_error(
+            .BackendInitFailed,
+            "render.vulkan",
+            "Vulkan 1.x loader unavailable",
+        ))
+    }
+    if (cfg.width == 0 || cfg.height == 0) {
+        return .Err(bone_error(
+            .InvalidArgument,
+            "render.vulkan",
+            "Vulkan 1.x extent dimensions must be non-zero",
+        ))
+    }
+
+    .Ok(VkBackend {
+        config: vk_config_from_renderer(cfg)
+        global_layout: vk_global_descriptor_layout()
+        material_layout: vk_material_descriptor_layout()
+        current_frame: 0
+        frame_number: 0
+        swapchain_out_of_date: false
+        stats: frame_stats_new(.Vulkan)
+        initialized: true
+    })
+}
+
+/// Returns true if the backend is configured for headless VkImage rendering.
+pub fn vk_is_headless(backend: VkBackend) -> bool {
+    backend.config.surface_mode == .HeadlessImage
+}
+
+/// Marks the swapchain as out-of-date (e.g., after VK_ERROR_OUT_OF_DATE_KHR).
+pub fn vk_mark_out_of_date(mut backend: VkBackend) {
+    if (backend.config.surface_mode == .Swapchain) {
+        backend.swapchain_out_of_date = true
+    }
+}
+
+/// Records a surface resize; in swapchain mode marks the swapchain out-of-date
+/// when dimensions change, whereas headless VkImage mode updates extent directly.
+pub fn vk_request_resize(mut backend: VkBackend, width: u32, height: u32) {
+    if (width == 0 || height == 0) {
+        if (backend.config.surface_mode == .Swapchain) {
+            backend.swapchain_out_of_date = true
+        }
+        return
+    }
+    let changed = width != backend.config.width || height != backend.config.height
+    backend.config.width = width
+    backend.config.height = height
+    if (changed && backend.config.surface_mode == .Swapchain) {
+        backend.swapchain_out_of_date = true
+    }
+}
+
+/// Clears the out-of-date flag after recreating the swapchain for the current extent.
+pub fn vk_recreate_swapchain(mut backend: VkBackend) -> bool {
+    if (backend.config.surface_mode != .Swapchain) {
+        return false
+    }
+    if (backend.config.width == 0 || backend.config.height == 0) {
+        return false
+    }
+    backend.swapchain_out_of_date = false
+    true
+}
+
+/// Advances the frame-in-flight slot modulo `frames_in_flight` and returns the new slot index.
+pub fn vk_advance_frame(mut backend: VkBackend) -> u32 {
+    backend.frame_number += 1
+    let slots = if (backend.config.frames_in_flight == 0) {
+        1
+    } else {
+        backend.config.frames_in_flight
+    }
+    backend.current_frame = (backend.current_frame + 1) % slots
+    backend.current_frame
+}
+
+/// Resets per-frame stats for a new Vulkan frame.
+pub fn vk_begin_frame(mut backend: VkBackend) {
+    backend.stats = frame_stats_new(.Vulkan)
+}
+
+/// Begins a Vulkan frame and records fallback metadata in FrameStats (FR-REN-005, FR-REN-010).
+pub fn vk_begin_frame_with_selection(mut backend: VkBackend, selection: BackendSelection) {
+    backend.stats = frame_stats_new(.Vulkan)
+    backend.stats.fallback_occurred = selection.fallback_occurred
+    backend.stats.fallback_reason = selection.fallback_reason.clone()
+}
