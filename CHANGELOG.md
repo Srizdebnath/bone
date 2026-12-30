@@ -20,3 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **WP-5 Input** (`origin/feat/input`): Implemented double-buffered `InputState`, deadzone/axis handling, and unit tests (`FR-INP-001..005`).
 - **WP-6 Audio** (`origin/feat/audio`): Added audio mixer, 2D/3D spatialization, recording sink, and unit tests (`FR-AUD-001..006`).
 - **WP-7 Assets & Serialization** (`origin/feat/assets-serial`): Added `BNSC` binary cache header/CRC32 and `AssetDatabase` 2-stage invalidation with tests.
+- **CI & Docs** (`a9aec89`): Added Blood 0.0.28 GitHub Actions workflow (`.github/workflows/ci.yml`) and fixed Mermaid diagram syntax in `README.md`.
+- **WP-8 Assets JSON** (`origin/feat/assets-json`): Added JSON scene parser/serializer (`scene_json.blood`) and unit tests.
+- **WP-9 Assets Importers** (`origin/feat/assets-importers`): Added WAV audio, TGA image, OBJ+MTL and ASCII FBX model importers with unit tests.
+- **WP-10 Linux Platform** (`origin/feat/platform-linux`): Added headless window, X11/Wayland backend configs, and platform tests.
+- **WP-11 Render Backends** (`origin/feat/render-backends`): Added OpenGL and Vulkan backend implementations and backend tests.
+- **WP-12 Samples & Docs** (`origin/feat/samples-docs`): Added `docs/guides/getting-started.md`, `samples/pong2d`, and `samples/arena3d` simulations with tests.

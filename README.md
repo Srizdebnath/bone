@@ -229,9 +229,9 @@ bone/
 
 | Milestone | Scope | Status |
 |---|---|---|
-| **M0** | Engine core (contracts, SlotMap, Scene, CommandBuffer, SceneManager, headless, CI) | **Complete** (`54/54` tests green) |
-| **M1** | 2D vertical path (sprites, software rasterizer, input, 2D physics, audio, assets) | **Core Complete** (Wave 2 adds platform + importers + JSON + `pong2d`) |
-| **M2** | 3D vertical path (Lambert, 3D physics, GL/Vulkan backends, BNSC binary, `arena3d`) | **In progress** (Wave 2) |
+| **M0** | Engine core (contracts, SlotMap, Scene, CommandBuffer, SceneManager, headless, CI) | **Complete** (`90/90` tests green) |
+| **M1** | 2D vertical path (sprites, software rasterizer, input, 2D physics, audio, assets, `pong2d`) | **Complete** (Wave 2 merged) |
+| **M2** | 3D vertical path (Lambert, 3D physics, GL/Vulkan backends, BNSC binary, `arena3d`) | **Complete** (Wave 2 merged) |
 | **M3** | Hardening & performance (60 FPS budgets, backend fallback, property/model tests) | Planned |
 | **M4** | v1.0 acceptance (2D + 3D sample games, docs, Linux x86-64/arm64 pass) | Planned |
 
