@@ -1,0 +1,19 @@
+// Bone Engine Package Manifest
+// See Bone-SRS.md (FR-TOL-001, CON-4, CON-5, IF-005, NFR-LIC-001)
+
+package {
+    name = "bone"
+    version = "0.1.0"
+    license = "MIT"
+    description = "Headless, code-driven Unity-class 2D/3D game engine written in Blood"
+    repository = "https://github.com/Srizdebnath/bone"
+    blood_version = ">=0.1.0 <0.2.0"
+
+    dependencies = {
+        // First-party Blood packages (CON-1, FR-AUD-001, FR-AST-001, VER-001)
+        "audio" = "workspace"
+        "image" = "workspace"
+        "math" = "workspace"
+        "verify" = "workspace"
+    }
+}

@@ -1,0 +1,22 @@
+# Blood build outputs
+target/
+build/
+.blood/
+*.o
+*.a
+*.so
+*.wasm
+
+# Runtime caches
+*.bone.cache
+*.bone.bin
+.cache/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
