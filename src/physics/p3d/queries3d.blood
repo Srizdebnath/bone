@@ -1,0 +1,335 @@
+// Bone WP-3 Physics 3D — Raycast, Spherecast & Kinematic Character Controller
+// Pure deterministic simulation (FR-PHY-007, FR-PHY-008, FR-PHY-009). ZERO I/O/Clock/RNG.
+
+/// Result returned by raycast_3d and spherecast_3d.
+@derive(Copy, Eq)
+pub struct RayHit3D {
+    pub body_id: u32
+    pub point: Vec3
+    pub normal: Vec3
+    pub distance: f32
+}
+
+/// Ray-sphere intersection test (assumes dir is normalized).
+pub fn raycast_sphere_3d(
+    origin: Vec3,
+    dir: Vec3,
+    max_dist: f32,
+    center: Vec3,
+    radius: f32,
+    body_id: u32
+) -> Option<RayHit3D> {
+    let oc = vec3_sub(origin, center)
+    let b = vec3_dot(oc, dir)
+    let c = vec3_dot(oc, oc) - radius * radius
+    let disc = b * b - c
+    if (disc < 0.0) {
+        return .None
+    }
+    let sqrt_d = p3d_sqrt(disc)
+    let t = -b - sqrt_d
+    if (t < 0.0) {
+        t = -b + sqrt_d
+    }
+    if (t < 0.0 || t > max_dist) {
+        return .None
+    }
+    let point = vec3_add(origin, vec3_scale(dir, t))
+    let normal = p3d_vec3_normalize(vec3_sub(point, center))
+    .Some(RayHit3D {
+        body_id: body_id
+        point: point
+        normal: normal
+        distance: t
+    })
+}
+
+/// Ray-AABB slab intersection test (assumes dir is normalized).
+pub fn raycast_aabb_3d(
+    origin: Vec3,
+    dir: Vec3,
+    max_dist: f32,
+    box_min: Vec3,
+    box_max: Vec3,
+    body_id: u32
+) -> Option<RayHit3D> {
+    let tmin: f32 = 0.0
+    let tmax: f32 = max_dist
+    let normal = vec3(0.0, 1.0, 0.0)
+
+    // X slab
+    if (p3d_abs(dir.x) <= P3D_EPSILON) {
+        if (origin.x < box_min.x || origin.x > box_max.x) {
+            return .None
+        }
+    } else {
+        let inv_d = 1.0 / dir.x
+        let t1 = (box_min.x - origin.x) * inv_d
+        let t2 = (box_max.x - origin.x) * inv_d
+        let n_sign: f32 = if (t1 <= t2) { -1.0 } else { 1.0 }
+        let lo = p3d_min(t1, t2)
+        let hi = p3d_max(t1, t2)
+        if (lo > tmin) {
+            tmin = lo
+            normal = vec3(n_sign, 0.0, 0.0)
+        }
+        tmax = p3d_min(tmax, hi)
+        if (tmin > tmax) {
+            return .None
+        }
+    }
+
+    // Y slab
+    if (p3d_abs(dir.y) <= P3D_EPSILON) {
+        if (origin.y < box_min.y || origin.y > box_max.y) {
+            return .None
+        }
+    } else {
+        let inv_d = 1.0 / dir.y
+        let t1 = (box_min.y - origin.y) * inv_d
+        let t2 = (box_max.y - origin.y) * inv_d
+        let n_sign: f32 = if (t1 <= t2) { -1.0 } else { 1.0 }
+        let lo = p3d_min(t1, t2)
+        let hi = p3d_max(t1, t2)
+        if (lo > tmin) {
+            tmin = lo
+            normal = vec3(0.0, n_sign, 0.0)
+        }
+        tmax = p3d_min(tmax, hi)
+        if (tmin > tmax) {
+            return .None
+        }
+    }
+
+    // Z slab
+    if (p3d_abs(dir.z) <= P3D_EPSILON) {
+        if (origin.z < box_min.z || origin.z > box_max.z) {
+            return .None
+        }
+    } else {
+        let inv_d = 1.0 / dir.z
+        let t1 = (box_min.z - origin.z) * inv_d
+        let t2 = (box_max.z - origin.z) * inv_d
+        let n_sign: f32 = if (t1 <= t2) { -1.0 } else { 1.0 }
+        let lo = p3d_min(t1, t2)
+        let hi = p3d_max(t1, t2)
+        if (lo > tmin) {
+            tmin = lo
+            normal = vec3(0.0, 0.0, n_sign)
+        }
+        tmax = p3d_min(tmax, hi)
+        if (tmin > tmax) {
+            return .None
+        }
+    }
+
+    if (tmin < 0.0 || tmin > max_dist) {
+        return .None
+    }
+    .Some(RayHit3D {
+        body_id: body_id
+        point: vec3_add(origin, vec3_scale(dir, tmin))
+        normal: normal
+        distance: tmin
+    })
+}
+
+/// Casts a ray against all 3D bodies and returns the closest hit.
+pub fn raycast_3d(bodies: Vec<RigidBody3D>, origin: Vec3, dir: Vec3, max_dist: f32) -> Option<RayHit3D> {
+    let n_dir = p3d_vec3_normalize(dir)
+    if (vec3_len_sq(n_dir) <= P3D_EPSILON) {
+        return .None
+    }
+    let best: Option<RayHit3D> = .None
+    let best_dist = max_dist
+    let i: u64 = 0
+    while (i < bodies.len()) {
+        let b = bodies[i]
+        let hit: Option<RayHit3D> = match b.shape {
+            .Sphere(r) => raycast_sphere_3d(origin, n_dir, best_dist, b.position, r, b.id)
+            .Box(ext) => raycast_aabb_3d(
+                origin
+                n_dir
+                best_dist
+                vec3_sub(b.position, ext)
+                vec3_add(b.position, ext)
+                b.id
+            )
+            .Capsule(r, hh) => {
+                let ext = vec3(r, r + hh, r)
+                raycast_aabb_3d(
+                    origin
+                    n_dir
+                    best_dist
+                    vec3_sub(b.position, ext)
+                    vec3_add(b.position, ext)
+                    b.id
+                )
+            }
+        }
+        match hit {
+            .Some(h) => {
+                if (h.distance < best_dist) {
+                    best_dist = h.distance
+                    best = .Some(h)
+                }
+            }
+            .None => {}
+        }
+        i += 1
+    }
+    best
+}
+
+/// Sweeps a sphere of given radius along dir and returns the closest hit.
+pub fn spherecast_3d(
+    bodies: Vec<RigidBody3D>,
+    origin: Vec3,
+    dir: Vec3,
+    radius: f32,
+    max_dist: f32
+) -> Option<RayHit3D> {
+    let n_dir = p3d_vec3_normalize(dir)
+    if (vec3_len_sq(n_dir) <= P3D_EPSILON) {
+        return .None
+    }
+    let best: Option<RayHit3D> = .None
+    let best_dist = max_dist
+    let i: u64 = 0
+    while (i < bodies.len()) {
+        let b = bodies[i]
+        let hit: Option<RayHit3D> = match b.shape {
+            .Sphere(r) => raycast_sphere_3d(origin, n_dir, best_dist, b.position, r + radius, b.id)
+            .Box(ext) => {
+                let inflated = vec3(ext.x + radius, ext.y + radius, ext.z + radius)
+                raycast_aabb_3d(
+                    origin
+                    n_dir
+                    best_dist
+                    vec3_sub(b.position, inflated)
+                    vec3_add(b.position, inflated)
+                    b.id
+                )
+            }
+            .Capsule(r, hh) => {
+                let ext = vec3(r + radius, r + hh + radius, r + radius)
+                raycast_aabb_3d(
+                    origin
+                    n_dir
+                    best_dist
+                    vec3_sub(b.position, ext)
+                    vec3_add(b.position, ext)
+                    b.id
+                )
+            }
+        }
+        match hit {
+            .Some(h) => {
+                if (h.distance < best_dist) {
+                    best_dist = h.distance
+                    best = .Some(h)
+                }
+            }
+            .None => {}
+        }
+        i += 1
+    }
+    best
+}
+
+/// Kinematic 3D character controller with gravity, slope limit, step offset, and collide-and-slide.
+@derive(Copy, Eq)
+pub struct CharacterController3D {
+    pub position: Vec3
+    pub velocity: Vec3
+    pub radius: f32
+    pub half_height: f32
+    pub gravity: f32
+    pub slope_limit_cos: f32
+    pub step_offset: f32
+    pub is_grounded: bool
+    pub ground_normal: Vec3
+}
+
+pub fn character_controller_3d_new(pos: Vec3, radius: f32, half_height: f32) -> CharacterController3D {
+    CharacterController3D {
+        position: pos
+        velocity: vec3_zero()
+        radius: radius
+        half_height: half_height
+        gravity: P3D_DEFAULT_GRAVITY_Y
+        slope_limit_cos: 0.70710678
+        step_offset: 0.35
+        is_grounded: false
+        ground_normal: vec3(0.0, 1.0, 0.0)
+    }
+}
+
+/// Returns true if a surface normal is walkable under the controller's slope limit.
+pub fn character_controller_3d_is_walkable_slope(ctrl: CharacterController3D, normal: Vec3) -> bool {
+    let n = p3d_vec3_normalize(normal)
+    n.y >= ctrl.slope_limit_cos
+}
+
+/// Moves the character controller by desired_vel over dt with gravity, step offset, and collide-and-slide.
+pub fn character_controller_3d_move(
+    mut ctrl: CharacterController3D,
+    desired_vel: Vec3,
+    bodies: Vec<RigidBody3D>,
+    dt: f32
+) {
+    let vy = if (ctrl.is_grounded && desired_vel.y <= 0.0) {
+        0.0
+    } else {
+        ctrl.velocity.y + ctrl.gravity * dt
+    }
+    ctrl.velocity = vec3(desired_vel.x, vy, desired_vel.z)
+    ctrl.position = vec3_add(ctrl.position, vec3_scale(ctrl.velocity, dt))
+    ctrl.is_grounded = false
+    ctrl.ground_normal = vec3(0.0, 1.0, 0.0)
+
+    let char_probe = rigid_body_3d_new(
+        999999
+        .Kinematic
+        ctrl.position
+        0.0
+        .Capsule(ctrl.radius, ctrl.half_height)
+    )
+
+    let i: u64 = 0
+    while (i < bodies.len()) {
+        let b = bodies[i]
+        if (!b.is_trigger && b.body_type != .Dynamic) {
+            char_probe.position = ctrl.position
+            match detect_contact_3d(char_probe, b, 0, i.to_u32()) {
+                .Some(m) => {
+                    // Normal from detect_contact_3d points from character to obstacle; negate to push character out.
+                    let push_normal = p3d_vec3_neg(m.normal)
+                    let feet_y = ctrl.position.y - (ctrl.half_height + ctrl.radius)
+                    let body_top_y = rigid_body_3d_aabb(b).max.y
+                    let step_height = body_top_y - feet_y
+
+                    if (p3d_abs(push_normal.y) < ctrl.slope_limit_cos && step_height > 0.0 && step_height <= ctrl.step_offset) {
+                        // Step up over low obstacle.
+                        ctrl.position = vec3(ctrl.position.x, ctrl.position.y + step_height, ctrl.position.z)
+                        ctrl.is_grounded = true
+                        ctrl.ground_normal = vec3(0.0, 1.0, 0.0)
+                    } else {
+                        // Push out along contact normal (collide-and-slide).
+                        ctrl.position = vec3_add(ctrl.position, vec3_scale(push_normal, m.penetration))
+                        let vn = vec3_dot(ctrl.velocity, push_normal)
+                        if (vn < 0.0) {
+                            ctrl.velocity = vec3_sub(ctrl.velocity, vec3_scale(push_normal, vn))
+                        }
+                        if (character_controller_3d_is_walkable_slope(ctrl, push_normal)) {
+                            ctrl.is_grounded = true
+                            ctrl.ground_normal = push_normal
+                        }
+                    }
+                }
+                .None => {}
+            }
+        }
+        i += 1
+    }
+}
