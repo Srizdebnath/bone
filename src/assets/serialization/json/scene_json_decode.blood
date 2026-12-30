@@ -1,0 +1,1084 @@
+// Bone Assets — JSON Scene Decoder (FR-AST-005, IF-002, IF-003)
+// Recursive-descent JSON parser that decodes the deterministic format emitted by
+// `scene_json_encode` back into the canonical SceneData IR without panicking.
+
+pub const SJD_MAX_SKIP_DEPTH: u64 = 64
+
+/// Byte cursor into the JSON source text.
+@derive(Copy)
+pub struct SjdCursor {
+    pub pos: u64
+    pub len: u64
+}
+
+/// Returns true if byte `b` is JSON ASCII whitespace (space, tab, LF, CR).
+fn sjd_is_ws(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+/// Returns true if byte `b` is an ASCII decimal digit ('0'..'9').
+fn sjd_is_digit(b: u8) -> bool {
+    b >= 48 && b <= 57
+}
+
+/// Converts a single ASCII hex digit byte to 0..15, or -1 if invalid.
+fn sjd_hex_val(b: u8) -> i64 {
+    if (b >= 48 && b <= 57) {
+        (b - 48).to_u64().to_i64()
+    } else if (b >= 65 && b <= 70) {
+        (b - 55).to_u64().to_i64()
+    } else if (b >= 97 && b <= 102) {
+        (b - 87).to_u64().to_i64()
+    } else {
+        -1
+    }
+}
+
+/// Advances the cursor past JSON ASCII whitespace.
+fn sjd_skip_ws(text: str, mut cur: SjdCursor) {
+    while (cur.pos < cur.len && sjd_is_ws(text.byte(cur.pos))) {
+        cur.pos = cur.pos + 1
+    }
+}
+
+/// Expects and consumes a single ASCII byte after skipping whitespace.
+fn sjd_expect_byte(text: str, mut cur: SjdCursor, expected: u8, msg: str) -> Result<u64, BoneError> {
+    sjd_skip_ws(text, mut cur)
+    if (cur.pos >= cur.len || text.byte(cur.pos) != expected) {
+        return .Err(bone_error_at(.InvalidJson, "scene_json_decode", msg, cur.pos))
+    }
+    let at: u64 = cur.pos
+    cur.pos = cur.pos + 1
+    .Ok(at)
+}
+
+/// Consumes the exact ASCII bytes of `lit` starting at the current position.
+fn sjd_consume_literal(text: str, mut cur: SjdCursor, lit: str) -> Result<u64, BoneError> {
+    let start: u64 = cur.pos
+    let n: u64 = lit.len()
+    if (cur.pos + n > cur.len) {
+        return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "unexpected end of JSON literal", start))
+    }
+    for i in 0..n {
+        if (text.byte(cur.pos + i) != lit.byte(i)) {
+            return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "invalid JSON literal", start))
+        }
+    }
+    cur.pos = cur.pos + n
+    .Ok(start)
+}
+
+/// Encodes a BMP Unicode code point (0x0000..0xFFFF) as UTF-8 bytes into `out`.
+fn sjd_push_utf8_bmp(mut out: std.bytes.Bytes, cp: u64, offset: u64) -> Result<u64, BoneError> {
+    if (cp <= 127) {
+        out.push_byte(cp.to_u8())
+    } else if (cp <= 2047) {
+        let b0: u8 = (192 | (cp >> 6)).to_u8()
+        let b1: u8 = (128 | (cp & 63)).to_u8()
+        out.push_byte(b0)
+        out.push_byte(b1)
+    } else if (cp >= 55296 && cp <= 57343) {
+        return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "lone UTF-16 surrogate in \\u escape", offset))
+    } else {
+        let b0: u8 = (224 | (cp >> 12)).to_u8()
+        let b1: u8 = (128 | ((cp >> 6) & 63)).to_u8()
+        let b2: u8 = (128 | (cp & 63)).to_u8()
+        out.push_byte(b0)
+        out.push_byte(b1)
+        out.push_byte(b2)
+    }
+    .Ok(cp)
+}
+
+/// Parses a 4-digit hex escape sequence immediately following `\u`.
+fn sjd_parse_hex4(text: str, mut cur: SjdCursor) -> Result<u64, BoneError> {
+    let start: u64 = cur.pos
+    if (cur.pos + 4 > cur.len) {
+        return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "truncated \\u escape sequence", start))
+    }
+    let val: u64 = 0
+    for i in 0..4 {
+        let hv: i64 = sjd_hex_val(text.byte(cur.pos + i))
+        if (hv < 0) {
+            return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "invalid hex digit in \\u escape", cur.pos + i))
+        }
+        val = (val << 4) | hv.to_u64()
+    }
+    cur.pos = cur.pos + 4
+    .Ok(val)
+}
+
+/// Parses a JSON string literal and unescapes `\"`, `\\`, `\/`, `\b`, `\f`, `\n`, `\r`, `\t`, `\uXXXX`.
+fn sjd_parse_string(text: str, mut cur: SjdCursor) -> Result<str, BoneError> {
+    sjd_skip_ws(text, mut cur)
+    if (cur.pos >= cur.len || text.byte(cur.pos) != 34) {
+        return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "expected '\"' to start string", cur.pos))
+    }
+    cur.pos = cur.pos + 1
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(16)
+    let done: bool = false
+    while (!done) {
+        if (cur.pos >= cur.len) {
+            return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "unterminated string literal", cur.pos))
+        }
+        let b: u8 = text.byte(cur.pos)
+        if (b == 34) {
+            cur.pos = cur.pos + 1
+            done = true
+        } else if (b == 92) {
+            cur.pos = cur.pos + 1
+            if (cur.pos >= cur.len) {
+                return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "unterminated escape sequence", cur.pos))
+            }
+            let esc: u8 = text.byte(cur.pos)
+            cur.pos = cur.pos + 1
+            if (esc == 34) {
+                out.push_byte(34)
+            } else if (esc == 92) {
+                out.push_byte(92)
+            } else if (esc == 47) {
+                out.push_byte(47)
+            } else if (esc == 98) {
+                out.push_byte(8)
+            } else if (esc == 102) {
+                out.push_byte(12)
+            } else if (esc == 110) {
+                out.push_byte(10)
+            } else if (esc == 114) {
+                out.push_byte(13)
+            } else if (esc == 116) {
+                out.push_byte(9)
+            } else if (esc == 117) {
+                let u_off: u64 = cur.pos
+                let cp: u64 = match (sjd_parse_hex4(text, mut cur)) {
+                    .Ok(v) => v
+                    .Err(e) => { return .Err(e) }
+                }
+                match (sjd_push_utf8_bmp(mut out, cp, u_off)) {
+                    .Ok(_v) => {}
+                    .Err(e) => { return .Err(e) }
+                }
+            } else {
+                return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "invalid escape sequence in string", cur.pos - 1))
+            }
+        } else if (b < 32) {
+            return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "unescaped control character in string", cur.pos))
+        } else {
+            out.push_byte(b)
+            cur.pos = cur.pos + 1
+        }
+    }
+    let decoded: str = try {
+        out.to_str()?
+    } catch {
+        _ => {
+            return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "invalid UTF-8 in JSON string", cur.pos))
+        }
+    }
+    .Ok(decoded)
+}
+
+/// Parses a JSON boolean literal (`true` or `false`).
+fn sjd_parse_bool(text: str, mut cur: SjdCursor) -> Result<bool, BoneError> {
+    sjd_skip_ws(text, mut cur)
+    if (cur.pos >= cur.len) {
+        return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "expected boolean value", cur.pos))
+    }
+    let b: u8 = text.byte(cur.pos)
+    if (b == 116) {
+        match (sjd_consume_literal(text, mut cur, "true")) {
+            .Ok(_v) => .Ok(true)
+            .Err(e) => .Err(e)
+        }
+    } else if (b == 102) {
+        match (sjd_consume_literal(text, mut cur, "false")) {
+            .Ok(_v) => .Ok(false)
+            .Err(e) => .Err(e)
+        }
+    } else {
+        .Err(bone_error_at(.InvalidJson, "scene_json_decode", "expected 'true' or 'false'", cur.pos))
+    }
+}
+
+/// Parses an unsigned base-10 integer into u64 with overflow checking.
+fn sjd_parse_u64(text: str, mut cur: SjdCursor) -> Result<u64, BoneError> {
+    sjd_skip_ws(text, mut cur)
+    let start: u64 = cur.pos
+    if (cur.pos >= cur.len || !sjd_is_digit(text.byte(cur.pos))) {
+        return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "expected unsigned integer", start))
+    }
+    let max_u64: u64 = 18446744073709551615
+    let val: u64 = 0
+    while (cur.pos < cur.len && sjd_is_digit(text.byte(cur.pos))) {
+        let d: u64 = (text.byte(cur.pos) - 48).to_u64()
+        if (val > (max_u64 - d) / 10) {
+            return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "unsigned integer overflows u64", cur.pos))
+        }
+        val = val * 10 + d
+        cur.pos = cur.pos + 1
+    }
+    .Ok(val)
+}
+
+/// Parses an unsigned base-10 integer into u32 with range checking.
+fn sjd_parse_u32(text: str, mut cur: SjdCursor) -> Result<u32, BoneError> {
+    let start: u64 = cur.pos
+    let val: u64 = match (sjd_parse_u64(text, mut cur)) {
+        .Ok(v) => v
+        .Err(e) => { return .Err(e) }
+    }
+    if (val > 4294967295) {
+        return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "integer overflows u32", start))
+    }
+    .Ok(val.to_u32())
+}
+
+/// Parses an unsigned base-10 integer into u16 with range checking.
+fn sjd_parse_u16(text: str, mut cur: SjdCursor) -> Result<u16, BoneError> {
+    let start: u64 = cur.pos
+    let val: u64 = match (sjd_parse_u64(text, mut cur)) {
+        .Ok(v) => v
+        .Err(e) => { return .Err(e) }
+    }
+    if (val > 65535) {
+        return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "integer overflows u16", start))
+    }
+    .Ok(val.to_u16())
+}
+
+/// Parses a signed base-10 integer into i64 with overflow checking.
+fn sjd_parse_i64(text: str, mut cur: SjdCursor) -> Result<i64, BoneError> {
+    sjd_skip_ws(text, mut cur)
+    let start: u64 = cur.pos
+    let neg: bool = false
+    if (cur.pos < cur.len && text.byte(cur.pos) == 45) {
+        neg = true
+        cur.pos = cur.pos + 1
+    }
+    if (cur.pos >= cur.len || !sjd_is_digit(text.byte(cur.pos))) {
+        return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "expected signed integer", start))
+    }
+    let limit: u64 = if (neg) { 9223372036854775808 } else { 9223372036854775807 }
+    let mag: u64 = 0
+    while (cur.pos < cur.len && sjd_is_digit(text.byte(cur.pos))) {
+        let d: u64 = (text.byte(cur.pos) - 48).to_u64()
+        if (mag > (limit - d) / 10) {
+            return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "integer overflows i64", cur.pos))
+        }
+        mag = mag * 10 + d
+        cur.pos = cur.pos + 1
+    }
+    if (neg) {
+        if (mag == 9223372036854775808) {
+            .Ok(-9223372036854775807 - 1)
+        } else {
+            .Ok(-mag.to_i64())
+        }
+    } else {
+        .Ok(mag.to_i64())
+    }
+}
+
+/// Parses a JSON number into f32, supporting sign, fraction, and decimal exponent.
+fn sjd_parse_f32(text: str, mut cur: SjdCursor) -> Result<f32, BoneError> {
+    sjd_skip_ws(text, mut cur)
+    let start: u64 = cur.pos
+    let neg: bool = false
+    if (cur.pos < cur.len && text.byte(cur.pos) == 45) {
+        neg = true
+        cur.pos = cur.pos + 1
+    }
+    if (cur.pos >= cur.len || !sjd_is_digit(text.byte(cur.pos))) {
+        return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "expected number", start))
+    }
+    let val: f64 = 0.0
+    while (cur.pos < cur.len && sjd_is_digit(text.byte(cur.pos))) {
+        let d: f64 = (text.byte(cur.pos) - 48).to_u64().to_f64()
+        val = val * 10.0 + d
+        cur.pos = cur.pos + 1
+    }
+    if (cur.pos < cur.len && text.byte(cur.pos) == 46) {
+        cur.pos = cur.pos + 1
+        if (cur.pos >= cur.len || !sjd_is_digit(text.byte(cur.pos))) {
+            return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "expected fractional digits after '.'", cur.pos))
+        }
+        let scale: f64 = 0.1
+        while (cur.pos < cur.len && sjd_is_digit(text.byte(cur.pos))) {
+            let d: f64 = (text.byte(cur.pos) - 48).to_u64().to_f64()
+            val = val + d * scale
+            scale = scale * 0.1
+            cur.pos = cur.pos + 1
+        }
+    }
+    if (cur.pos < cur.len && (text.byte(cur.pos) == 101 || text.byte(cur.pos) == 69)) {
+        cur.pos = cur.pos + 1
+        let exp_neg: bool = false
+        if (cur.pos < cur.len && (text.byte(cur.pos) == 43 || text.byte(cur.pos) == 45)) {
+            if (text.byte(cur.pos) == 45) {
+                exp_neg = true
+            }
+            cur.pos = cur.pos + 1
+        }
+        if (cur.pos >= cur.len || !sjd_is_digit(text.byte(cur.pos))) {
+            return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "expected exponent digits", cur.pos))
+        }
+        let exp_val: i64 = 0
+        while (cur.pos < cur.len && sjd_is_digit(text.byte(cur.pos))) {
+            if (exp_val < 308) {
+                exp_val = exp_val * 10 + (text.byte(cur.pos) - 48).to_u64().to_i64()
+            }
+            cur.pos = cur.pos + 1
+        }
+        let pow: f64 = 1.0
+        for _i in 0..exp_val {
+            pow = pow * 10.0
+        }
+        if (exp_neg) {
+            val = val / pow
+        } else {
+            val = val * pow
+        }
+    }
+    if (neg) {
+        val = -val
+    }
+    .Ok(val.to_f32())
+}
+
+/// Validates and skips an arbitrary JSON value at the current cursor position.
+fn sjd_skip_value(text: str, mut cur: SjdCursor, depth: u64) -> Result<u64, BoneError> {
+    if (depth > SJD_MAX_SKIP_DEPTH) {
+        return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "JSON nesting exceeds maximum depth", cur.pos))
+    }
+    sjd_skip_ws(text, mut cur)
+    if (cur.pos >= cur.len) {
+        return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "unexpected end of JSON value", cur.pos))
+    }
+    let start: u64 = cur.pos
+    let b: u8 = text.byte(cur.pos)
+    if (b == 34) {
+        match (sjd_parse_string(text, mut cur)) {
+            .Ok(_s) => .Ok(start)
+            .Err(e) => .Err(e)
+        }
+    } else if (b == 123) {
+        cur.pos = cur.pos + 1
+        sjd_skip_ws(text, mut cur)
+        if (cur.pos < cur.len && text.byte(cur.pos) == 125) {
+            cur.pos = cur.pos + 1
+            return .Ok(start)
+        }
+        let done: bool = false
+        while (!done) {
+            match (sjd_parse_string(text, mut cur)) {
+                .Ok(_k) => {}
+                .Err(e) => { return .Err(e) }
+            }
+            match (sjd_expect_byte(text, mut cur, 58, "expected ':' in object")) {
+                .Ok(_v) => {}
+                .Err(e) => { return .Err(e) }
+            }
+            match (sjd_skip_value(text, mut cur, depth + 1)) {
+                .Ok(_v) => {}
+                .Err(e) => { return .Err(e) }
+            }
+            sjd_skip_ws(text, mut cur)
+            if (cur.pos >= cur.len) {
+                return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "unterminated object", cur.pos))
+            }
+            if (text.byte(cur.pos) == 44) {
+                cur.pos = cur.pos + 1
+            } else if (text.byte(cur.pos) == 125) {
+                cur.pos = cur.pos + 1
+                done = true
+            } else {
+                return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "expected ',' or '}' in object", cur.pos))
+            }
+        }
+        .Ok(start)
+    } else if (b == 91) {
+        cur.pos = cur.pos + 1
+        sjd_skip_ws(text, mut cur)
+        if (cur.pos < cur.len && text.byte(cur.pos) == 93) {
+            cur.pos = cur.pos + 1
+            return .Ok(start)
+        }
+        let done: bool = false
+        while (!done) {
+            match (sjd_skip_value(text, mut cur, depth + 1)) {
+                .Ok(_v) => {}
+                .Err(e) => { return .Err(e) }
+            }
+            sjd_skip_ws(text, mut cur)
+            if (cur.pos >= cur.len) {
+                return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "unterminated array", cur.pos))
+            }
+            if (text.byte(cur.pos) == 44) {
+                cur.pos = cur.pos + 1
+            } else if (text.byte(cur.pos) == 93) {
+                cur.pos = cur.pos + 1
+                done = true
+            } else {
+                return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "expected ',' or ']' in array", cur.pos))
+            }
+        }
+        .Ok(start)
+    } else if (b == 116) {
+        sjd_consume_literal(text, mut cur, "true")
+    } else if (b == 102) {
+        sjd_consume_literal(text, mut cur, "false")
+    } else if (b == 110) {
+        sjd_consume_literal(text, mut cur, "null")
+    } else if (b == 45 || sjd_is_digit(b)) {
+        match (sjd_parse_f32(text, mut cur)) {
+            .Ok(_f) => .Ok(start)
+            .Err(e) => .Err(e)
+        }
+    } else {
+        .Err(bone_error_at(.InvalidJson, "scene_json_decode", "unexpected character in JSON value", cur.pos))
+    }
+}
+
+/// Parses an exact-length JSON array of f32 values.
+fn sjd_parse_f32_array(text: str, mut cur: SjdCursor, expected_len: u64) -> Result<Vec<f32>, BoneError> {
+    let start: u64 = cur.pos
+    match (sjd_expect_byte(text, mut cur, 91, "expected '[' for float array")) {
+        .Ok(_v) => {}
+        .Err(e) => { return .Err(e) }
+    }
+    let out: Vec<f32> = []
+    sjd_skip_ws(text, mut cur)
+    if (cur.pos < cur.len && text.byte(cur.pos) == 93) {
+        cur.pos = cur.pos + 1
+        if (expected_len != 0) {
+            return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "unexpected empty float array", start))
+        }
+        return .Ok(out)
+    }
+    let done: bool = false
+    while (!done) {
+        let f: f32 = match (sjd_parse_f32(text, mut cur)) {
+            .Ok(v) => v
+            .Err(e) => { return .Err(e) }
+        }
+        out.push(f)
+        sjd_skip_ws(text, mut cur)
+        if (cur.pos >= cur.len) {
+            return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "unterminated float array", cur.pos))
+        }
+        if (text.byte(cur.pos) == 44) {
+            cur.pos = cur.pos + 1
+        } else if (text.byte(cur.pos) == 93) {
+            cur.pos = cur.pos + 1
+            done = true
+        } else {
+            return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "expected ',' or ']' in float array", cur.pos))
+        }
+    }
+    if (out.len() != expected_len) {
+        return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "float array has unexpected length", start))
+    }
+    .Ok(out)
+}
+
+/// Parses a JSON array of strings.
+fn sjd_parse_string_array(text: str, mut cur: SjdCursor) -> Result<Vec<str>, BoneError> {
+    match (sjd_expect_byte(text, mut cur, 91, "expected '[' for string array")) {
+        .Ok(_v) => {}
+        .Err(e) => { return .Err(e) }
+    }
+    let out: Vec<str> = []
+    sjd_skip_ws(text, mut cur)
+    if (cur.pos < cur.len && text.byte(cur.pos) == 93) {
+        cur.pos = cur.pos + 1
+        return .Ok(out)
+    }
+    let done: bool = false
+    while (!done) {
+        let s: str = match (sjd_parse_string(text, mut cur)) {
+            .Ok(v) => v
+            .Err(e) => { return .Err(e) }
+        }
+        out.push(s)
+        sjd_skip_ws(text, mut cur)
+        if (cur.pos >= cur.len) {
+            return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "unterminated string array", cur.pos))
+        }
+        if (text.byte(cur.pos) == 44) {
+            cur.pos = cur.pos + 1
+        } else if (text.byte(cur.pos) == 93) {
+            cur.pos = cur.pos + 1
+            done = true
+        } else {
+            return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "expected ',' or ']' in string array", cur.pos))
+        }
+    }
+    .Ok(out)
+}
+
+/// Parses a typed PropValue object (`{"type":"...","value":...}`) in any key order.
+fn sjd_parse_prop_value(text: str, mut cur: SjdCursor) -> Result<PropValue, BoneError> {
+    let start: u64 = cur.pos
+    match (sjd_expect_byte(text, mut cur, 123, "expected '{' for prop value")) {
+        .Ok(_v) => {}
+        .Err(e) => { return .Err(e) }
+    }
+    let type_tag: str = ""
+    let has_type: bool = false
+    let has_value: bool = false
+    let val_offset: u64 = 0
+    sjd_skip_ws(text, mut cur)
+    if (cur.pos < cur.len && text.byte(cur.pos) == 125) {
+        return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "empty prop value object", start))
+    }
+    let done: bool = false
+    while (!done) {
+        let key: str = match (sjd_parse_string(text, mut cur)) {
+            .Ok(k) => k
+            .Err(e) => { return .Err(e) }
+        }
+        match (sjd_expect_byte(text, mut cur, 58, "expected ':' in prop value")) {
+            .Ok(_v) => {}
+            .Err(e) => { return .Err(e) }
+        }
+        if (key == "type") {
+            let t: str = match (sjd_parse_string(text, mut cur)) {
+                .Ok(v) => v
+                .Err(e) => { return .Err(e) }
+            }
+            type_tag = t
+            has_type = true
+        } else if (key == "value") {
+            sjd_skip_ws(text, mut cur)
+            val_offset = cur.pos
+            match (sjd_skip_value(text, mut cur, 0)) {
+                .Ok(_v) => {}
+                .Err(e) => { return .Err(e) }
+            }
+            has_value = true
+        } else {
+            match (sjd_skip_value(text, mut cur, 0)) {
+                .Ok(_v) => {}
+                .Err(e) => { return .Err(e) }
+            }
+        }
+        sjd_skip_ws(text, mut cur)
+        if (cur.pos >= cur.len) {
+            return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "unterminated prop value object", cur.pos))
+        }
+        if (text.byte(cur.pos) == 44) {
+            cur.pos = cur.pos + 1
+        } else if (text.byte(cur.pos) == 125) {
+            cur.pos = cur.pos + 1
+            done = true
+        } else {
+            return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "expected ',' or '}' in prop value", cur.pos))
+        }
+    }
+    if (!has_type) {
+        return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "prop value missing 'type' field", start))
+    }
+    if (!has_value) {
+        return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "prop value missing 'value' field", start))
+    }
+    let val_cur: SjdCursor = SjdCursor { pos: val_offset, len: cur.len }
+    if (type_tag == "bool") {
+        let b: bool = match (sjd_parse_bool(text, mut val_cur)) {
+            .Ok(v) => v
+            .Err(e) => { return .Err(e) }
+        }
+        .Ok(.Bool(b))
+    } else if (type_tag == "i64") {
+        let n: i64 = match (sjd_parse_i64(text, mut val_cur)) {
+            .Ok(v) => v
+            .Err(e) => { return .Err(e) }
+        }
+        .Ok(.I64(n))
+    } else if (type_tag == "f32") {
+        let f: f32 = match (sjd_parse_f32(text, mut val_cur)) {
+            .Ok(v) => v
+            .Err(e) => { return .Err(e) }
+        }
+        .Ok(.F32(f))
+    } else if (type_tag == "text") {
+        let s: str = match (sjd_parse_string(text, mut val_cur)) {
+            .Ok(v) => v
+            .Err(e) => { return .Err(e) }
+        }
+        .Ok(.Text(s))
+    } else if (type_tag == "asset_ref") {
+        let r: str = match (sjd_parse_string(text, mut val_cur)) {
+            .Ok(v) => v
+            .Err(e) => { return .Err(e) }
+        }
+        .Ok(.AssetRef(r))
+    } else {
+        .Err(bone_error_at(.InvalidJson, "scene_json_decode", "unknown PropValue type tag", start))
+    }
+}
+
+/// Parses a PropEntry object (`{"key":"...","value":{...}}`).
+fn sjd_parse_prop_entry(text: str, mut cur: SjdCursor) -> Result<PropEntry, BoneError> {
+    let start: u64 = cur.pos
+    match (sjd_expect_byte(text, mut cur, 123, "expected '{' for prop entry")) {
+        .Ok(_v) => {}
+        .Err(e) => { return .Err(e) }
+    }
+    let key_name: str = ""
+    let has_key: bool = false
+    let prop_val: PropValue = .Bool(false)
+    let has_val: bool = false
+    sjd_skip_ws(text, mut cur)
+    if (cur.pos < cur.len && text.byte(cur.pos) == 125) {
+        return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "empty prop entry object", start))
+    }
+    let done: bool = false
+    while (!done) {
+        let field: str = match (sjd_parse_string(text, mut cur)) {
+            .Ok(k) => k
+            .Err(e) => { return .Err(e) }
+        }
+        match (sjd_expect_byte(text, mut cur, 58, "expected ':' in prop entry")) {
+            .Ok(_v) => {}
+            .Err(e) => { return .Err(e) }
+        }
+        if (field == "key") {
+            let k: str = match (sjd_parse_string(text, mut cur)) {
+                .Ok(v) => v
+                .Err(e) => { return .Err(e) }
+            }
+            key_name = k
+            has_key = true
+        } else if (field == "value") {
+            let pv: PropValue = match (sjd_parse_prop_value(text, mut cur)) {
+                .Ok(v) => v
+                .Err(e) => { return .Err(e) }
+            }
+            prop_val = pv
+            has_val = true
+        } else {
+            match (sjd_skip_value(text, mut cur, 0)) {
+                .Ok(_v) => {}
+                .Err(e) => { return .Err(e) }
+            }
+        }
+        sjd_skip_ws(text, mut cur)
+        if (cur.pos >= cur.len) {
+            return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "unterminated prop entry object", cur.pos))
+        }
+        if (text.byte(cur.pos) == 44) {
+            cur.pos = cur.pos + 1
+        } else if (text.byte(cur.pos) == 125) {
+            cur.pos = cur.pos + 1
+            done = true
+        } else {
+            return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "expected ',' or '}' in prop entry", cur.pos))
+        }
+    }
+    if (!has_key) {
+        return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "prop entry missing 'key' field", start))
+    }
+    if (!has_val) {
+        return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "prop entry missing 'value' field", start))
+    }
+    .Ok(PropEntry { key: key_name, value: prop_val })
+}
+
+/// Parses a JSON array of PropEntry objects.
+fn sjd_parse_props_array(text: str, mut cur: SjdCursor) -> Result<Vec<PropEntry>, BoneError> {
+    match (sjd_expect_byte(text, mut cur, 91, "expected '[' for props array")) {
+        .Ok(_v) => {}
+        .Err(e) => { return .Err(e) }
+    }
+    let out: Vec<PropEntry> = []
+    sjd_skip_ws(text, mut cur)
+    if (cur.pos < cur.len && text.byte(cur.pos) == 93) {
+        cur.pos = cur.pos + 1
+        return .Ok(out)
+    }
+    let done: bool = false
+    while (!done) {
+        let entry: PropEntry = match (sjd_parse_prop_entry(text, mut cur)) {
+            .Ok(v) => v
+            .Err(e) => { return .Err(e) }
+        }
+        out.push(entry)
+        sjd_skip_ws(text, mut cur)
+        if (cur.pos >= cur.len) {
+            return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "unterminated props array", cur.pos))
+        }
+        if (text.byte(cur.pos) == 44) {
+            cur.pos = cur.pos + 1
+        } else if (text.byte(cur.pos) == 93) {
+            cur.pos = cur.pos + 1
+            done = true
+        } else {
+            return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "expected ',' or ']' in props array", cur.pos))
+        }
+    }
+    .Ok(out)
+}
+
+/// Parses a ComponentData object (`{"type_name":"...","enabled":...,"props":[...]}`).
+fn sjd_parse_component(text: str, mut cur: SjdCursor) -> Result<ComponentData, BoneError> {
+    let start: u64 = cur.pos
+    match (sjd_expect_byte(text, mut cur, 123, "expected '{' for component")) {
+        .Ok(_v) => {}
+        .Err(e) => { return .Err(e) }
+    }
+    let type_name: str = ""
+    let has_type_name: bool = false
+    let enabled: bool = true
+    let props: Vec<PropEntry> = []
+    sjd_skip_ws(text, mut cur)
+    if (cur.pos < cur.len && text.byte(cur.pos) == 125) {
+        return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "empty component object", start))
+    }
+    let done: bool = false
+    while (!done) {
+        let field: str = match (sjd_parse_string(text, mut cur)) {
+            .Ok(k) => k
+            .Err(e) => { return .Err(e) }
+        }
+        match (sjd_expect_byte(text, mut cur, 58, "expected ':' in component")) {
+            .Ok(_v) => {}
+            .Err(e) => { return .Err(e) }
+        }
+        if (field == "type_name") {
+            let tn: str = match (sjd_parse_string(text, mut cur)) {
+                .Ok(v) => v
+                .Err(e) => { return .Err(e) }
+            }
+            type_name = tn
+            has_type_name = true
+        } else if (field == "enabled") {
+            let en: bool = match (sjd_parse_bool(text, mut cur)) {
+                .Ok(v) => v
+                .Err(e) => { return .Err(e) }
+            }
+            enabled = en
+        } else if (field == "props") {
+            let ps: Vec<PropEntry> = match (sjd_parse_props_array(text, mut cur)) {
+                .Ok(v) => v
+                .Err(e) => { return .Err(e) }
+            }
+            props = ps
+        } else {
+            match (sjd_skip_value(text, mut cur, 0)) {
+                .Ok(_v) => {}
+                .Err(e) => { return .Err(e) }
+            }
+        }
+        sjd_skip_ws(text, mut cur)
+        if (cur.pos >= cur.len) {
+            return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "unterminated component object", cur.pos))
+        }
+        if (text.byte(cur.pos) == 44) {
+            cur.pos = cur.pos + 1
+        } else if (text.byte(cur.pos) == 125) {
+            cur.pos = cur.pos + 1
+            done = true
+        } else {
+            return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "expected ',' or '}' in component", cur.pos))
+        }
+    }
+    if (!has_type_name) {
+        return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "component missing 'type_name' field", start))
+    }
+    .Ok(ComponentData { type_name: type_name, enabled: enabled, props: props })
+}
+
+/// Parses a JSON array of ComponentData objects.
+fn sjd_parse_components_array(text: str, mut cur: SjdCursor) -> Result<Vec<ComponentData>, BoneError> {
+    match (sjd_expect_byte(text, mut cur, 91, "expected '[' for components array")) {
+        .Ok(_v) => {}
+        .Err(e) => { return .Err(e) }
+    }
+    let out: Vec<ComponentData> = []
+    sjd_skip_ws(text, mut cur)
+    if (cur.pos < cur.len && text.byte(cur.pos) == 93) {
+        cur.pos = cur.pos + 1
+        return .Ok(out)
+    }
+    let done: bool = false
+    while (!done) {
+        let comp: ComponentData = match (sjd_parse_component(text, mut cur)) {
+            .Ok(v) => v
+            .Err(e) => { return .Err(e) }
+        }
+        out.push(comp)
+        sjd_skip_ws(text, mut cur)
+        if (cur.pos >= cur.len) {
+            return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "unterminated components array", cur.pos))
+        }
+        if (text.byte(cur.pos) == 44) {
+            cur.pos = cur.pos + 1
+        } else if (text.byte(cur.pos) == 93) {
+            cur.pos = cur.pos + 1
+            done = true
+        } else {
+            return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "expected ',' or ']' in components array", cur.pos))
+        }
+    }
+    .Ok(out)
+}
+
+/// Parses a GameObjectData object.
+fn sjd_parse_object(text: str, mut cur: SjdCursor) -> Result<GameObjectData, BoneError> {
+    let start: u64 = cur.pos
+    match (sjd_expect_byte(text, mut cur, 123, "expected '{' for game object")) {
+        .Ok(_v) => {}
+        .Err(e) => { return .Err(e) }
+    }
+    let obj: GameObjectData = game_object_data_default(0, "")
+    let has_id: bool = false
+    let has_name: bool = false
+    sjd_skip_ws(text, mut cur)
+    if (cur.pos < cur.len && text.byte(cur.pos) == 125) {
+        return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "empty game object", start))
+    }
+    let done: bool = false
+    while (!done) {
+        let field: str = match (sjd_parse_string(text, mut cur)) {
+            .Ok(k) => k
+            .Err(e) => { return .Err(e) }
+        }
+        match (sjd_expect_byte(text, mut cur, 58, "expected ':' in game object")) {
+            .Ok(_v) => {}
+            .Err(e) => { return .Err(e) }
+        }
+        if (field == "id") {
+            let id_val: u32 = match (sjd_parse_u32(text, mut cur)) {
+                .Ok(v) => v
+                .Err(e) => { return .Err(e) }
+            }
+            obj.id = id_val
+            has_id = true
+        } else if (field == "parent_id") {
+            sjd_skip_ws(text, mut cur)
+            if (cur.pos < cur.len && text.byte(cur.pos) == 110) {
+                match (sjd_consume_literal(text, mut cur, "null")) {
+                    .Ok(_v) => { obj.parent_id = .None }
+                    .Err(e) => { return .Err(e) }
+                }
+            } else {
+                let pid: u32 = match (sjd_parse_u32(text, mut cur)) {
+                    .Ok(v) => v
+                    .Err(e) => { return .Err(e) }
+                }
+                obj.parent_id = .Some(pid)
+            }
+        } else if (field == "name") {
+            let nm: str = match (sjd_parse_string(text, mut cur)) {
+                .Ok(v) => v
+                .Err(e) => { return .Err(e) }
+            }
+            obj.name = nm
+            has_name = true
+        } else if (field == "tag") {
+            let tg: str = match (sjd_parse_string(text, mut cur)) {
+                .Ok(v) => v
+                .Err(e) => { return .Err(e) }
+            }
+            obj.tag = tg
+        } else if (field == "active") {
+            let act: bool = match (sjd_parse_bool(text, mut cur)) {
+                .Ok(v) => v
+                .Err(e) => { return .Err(e) }
+            }
+            obj.active = act
+        } else if (field == "position") {
+            let pos: Vec<f32> = match (sjd_parse_f32_array(text, mut cur, 3)) {
+                .Ok(v) => v
+                .Err(e) => { return .Err(e) }
+            }
+            obj.pos_x = pos[0]
+            obj.pos_y = pos[1]
+            obj.pos_z = pos[2]
+        } else if (field == "rotation") {
+            let rot: Vec<f32> = match (sjd_parse_f32_array(text, mut cur, 4)) {
+                .Ok(v) => v
+                .Err(e) => { return .Err(e) }
+            }
+            obj.rot_x = rot[0]
+            obj.rot_y = rot[1]
+            obj.rot_z = rot[2]
+            obj.rot_w = rot[3]
+        } else if (field == "scale") {
+            let scl: Vec<f32> = match (sjd_parse_f32_array(text, mut cur, 3)) {
+                .Ok(v) => v
+                .Err(e) => { return .Err(e) }
+            }
+            obj.scale_x = scl[0]
+            obj.scale_y = scl[1]
+            obj.scale_z = scl[2]
+        } else if (field == "components") {
+            let comps: Vec<ComponentData> = match (sjd_parse_components_array(text, mut cur)) {
+                .Ok(v) => v
+                .Err(e) => { return .Err(e) }
+            }
+            obj.components = comps
+        } else {
+            match (sjd_skip_value(text, mut cur, 0)) {
+                .Ok(_v) => {}
+                .Err(e) => { return .Err(e) }
+            }
+        }
+        sjd_skip_ws(text, mut cur)
+        if (cur.pos >= cur.len) {
+            return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "unterminated game object", cur.pos))
+        }
+        if (text.byte(cur.pos) == 44) {
+            cur.pos = cur.pos + 1
+        } else if (text.byte(cur.pos) == 125) {
+            cur.pos = cur.pos + 1
+            done = true
+        } else {
+            return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "expected ',' or '}' in game object", cur.pos))
+        }
+    }
+    if (!has_id) {
+        return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "game object missing 'id' field", start))
+    }
+    if (!has_name) {
+        return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "game object missing 'name' field", start))
+    }
+    .Ok(obj)
+}
+
+/// Parses a JSON array of GameObjectData objects.
+fn sjd_parse_objects_array(text: str, mut cur: SjdCursor) -> Result<Vec<GameObjectData>, BoneError> {
+    match (sjd_expect_byte(text, mut cur, 91, "expected '[' for objects array")) {
+        .Ok(_v) => {}
+        .Err(e) => { return .Err(e) }
+    }
+    let out: Vec<GameObjectData> = []
+    sjd_skip_ws(text, mut cur)
+    if (cur.pos < cur.len && text.byte(cur.pos) == 93) {
+        cur.pos = cur.pos + 1
+        return .Ok(out)
+    }
+    let done: bool = false
+    while (!done) {
+        let obj: GameObjectData = match (sjd_parse_object(text, mut cur)) {
+            .Ok(v) => v
+            .Err(e) => { return .Err(e) }
+        }
+        out.push(obj)
+        sjd_skip_ws(text, mut cur)
+        if (cur.pos >= cur.len) {
+            return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "unterminated objects array", cur.pos))
+        }
+        if (text.byte(cur.pos) == 44) {
+            cur.pos = cur.pos + 1
+        } else if (text.byte(cur.pos) == 93) {
+            cur.pos = cur.pos + 1
+            done = true
+        } else {
+            return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "expected ',' or ']' in objects array", cur.pos))
+        }
+    }
+    .Ok(out)
+}
+
+/// Decodes a JSON scene document produced by `scene_json_encode` into a canonical SceneData IR.
+/// Never panics on malformed, truncated, or wrong-version input; returns typed BoneError::InvalidJson.
+pub fn scene_json_decode(text: str) -> Result<SceneData, BoneError> {
+    let cur: SjdCursor = SjdCursor { pos: 0, len: text.len() }
+    sjd_skip_ws(text, mut cur)
+    if (cur.pos >= cur.len) {
+        return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "empty JSON input", 0))
+    }
+    match (sjd_expect_byte(text, mut cur, 123, "expected root '{'")) {
+        .Ok(_v) => {}
+        .Err(e) => { return .Err(e) }
+    }
+    let schema_version: u16 = 0
+    let has_version: bool = false
+    let version_offset: u64 = 0
+    let name: str = ""
+    let has_name: bool = false
+    let objects: Vec<GameObjectData> = []
+    let assets: Vec<str> = []
+
+    sjd_skip_ws(text, mut cur)
+    if (cur.pos < cur.len && text.byte(cur.pos) == 125) {
+        return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "missing schema_version field", cur.pos))
+    }
+    let done: bool = false
+    while (!done) {
+        let field: str = match (sjd_parse_string(text, mut cur)) {
+            .Ok(k) => k
+            .Err(e) => { return .Err(e) }
+        }
+        match (sjd_expect_byte(text, mut cur, 58, "expected ':' in root scene object")) {
+            .Ok(_v) => {}
+            .Err(e) => { return .Err(e) }
+        }
+        if (field == "schema_version") {
+            sjd_skip_ws(text, mut cur)
+            version_offset = cur.pos
+            let ver: u16 = match (sjd_parse_u16(text, mut cur)) {
+                .Ok(v) => v
+                .Err(e) => { return .Err(e) }
+            }
+            schema_version = ver
+            has_version = true
+        } else if (field == "name") {
+            let nm: str = match (sjd_parse_string(text, mut cur)) {
+                .Ok(v) => v
+                .Err(e) => { return .Err(e) }
+            }
+            name = nm
+            has_name = true
+        } else if (field == "objects") {
+            let objs: Vec<GameObjectData> = match (sjd_parse_objects_array(text, mut cur)) {
+                .Ok(v) => v
+                .Err(e) => { return .Err(e) }
+            }
+            objects = objs
+        } else if (field == "assets") {
+            let asts: Vec<str> = match (sjd_parse_string_array(text, mut cur)) {
+                .Ok(v) => v
+                .Err(e) => { return .Err(e) }
+            }
+            assets = asts
+        } else {
+            match (sjd_skip_value(text, mut cur, 0)) {
+                .Ok(_v) => {}
+                .Err(e) => { return .Err(e) }
+            }
+        }
+        sjd_skip_ws(text, mut cur)
+        if (cur.pos >= cur.len) {
+            return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "unterminated root object", cur.pos))
+        }
+        if (text.byte(cur.pos) == 44) {
+            cur.pos = cur.pos + 1
+        } else if (text.byte(cur.pos) == 125) {
+            cur.pos = cur.pos + 1
+            done = true
+        } else {
+            return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "expected ',' or '}' in root object", cur.pos))
+        }
+    }
+    sjd_skip_ws(text, mut cur)
+    if (cur.pos < cur.len) {
+        return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "trailing data after root '}'", cur.pos))
+    }
+    if (!has_version) {
+        return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "missing schema_version field", 0))
+    }
+    if (schema_version != SCENE_SCHEMA_VERSION) {
+        return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "unsupported scene schema_version", version_offset))
+    }
+    if (!has_name) {
+        return .Err(bone_error_at(.InvalidJson, "scene_json_decode", "missing scene 'name' field", 0))
+    }
+    .Ok(SceneData {
+        schema_version: schema_version
+        name: name
+        objects: objects
+        assets: assets
+    })
+}
