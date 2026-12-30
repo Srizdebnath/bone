@@ -14,7 +14,7 @@ pub const PONG_FB_WIDTH: u32 = 160
 pub const PONG_FB_HEIGHT: u32 = 90
 
 /// Headless simulation state for a two-paddle 2D Pong match.
-@derive(Copy, Eq)
+@derive(Eq)
 pub struct PongState {
     pub ball: RigidBody2D
     pub left_paddle: RigidBody2D

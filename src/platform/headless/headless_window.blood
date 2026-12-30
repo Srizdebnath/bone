@@ -37,9 +37,16 @@ pub fn plt_parse_platform_override(override_name: str) -> Result<PlatformBackend
     .Err(bone_error(.InvalidArgument, "platform", "Unknown BONE_PLATFORM override"))
 }
 
+/// Detected display server availability flags on Linux.
+@derive(Copy, Eq)
+pub struct DisplayEnv {
+    pub has_wayland: bool
+    pub has_x11: bool
+}
+
 /// Deterministic Linux platform backend selector following the priority chain:
 /// `BONE_PLATFORM` override -> `WAYLAND_DISPLAY` -> `DISPLAY` -> `Headless`.
-pub fn plt_select_platform(override_name: str, has_wayland: bool, has_x11: bool) -> PlatformBackend {
+pub fn plt_select_platform(override_name: str, env: DisplayEnv) -> PlatformBackend {
     if (override_name.len() > 0) {
         let parsed = plt_parse_platform_override(override_name)
         match parsed {
@@ -49,10 +56,10 @@ pub fn plt_select_platform(override_name: str, has_wayland: bool, has_x11: bool)
             .Err(_) => {}
         }
     }
-    if (has_wayland) {
+    if (env.has_wayland) {
         return .Wayland
     }
-    if (has_x11) {
+    if (env.has_x11) {
         return .X11
     }
     .Headless

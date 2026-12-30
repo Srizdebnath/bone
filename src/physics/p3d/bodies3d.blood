@@ -115,7 +115,7 @@ pub enum Shape3D {
 }
 
 /// 3D rigid body state and material parameters.
-@derive(Copy, Eq)
+@derive(Eq)
 pub struct RigidBody3D {
     pub id: u32
     pub body_type: BodyType3D

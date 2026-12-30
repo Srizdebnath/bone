@@ -2,12 +2,16 @@
 
 test "platform selector respects BONE_PLATFORM priority over env displays" {
     // Explicit override always wins.
-    assert plt_select_platform("headless", true, true) == .Headless
-    assert plt_select_platform("x11", true, false) == .X11
-    assert plt_select_platform("wayland", false, true) == .Wayland
-    assert plt_select_platform("X11", true, true) == .X11
-    assert plt_select_platform("Wayland", false, false) == .Wayland
-    assert plt_select_platform("HEADLESS", true, true) == .Headless
+    let both = DisplayEnv { has_wayland: true, has_x11: true }
+    let wayland_only = DisplayEnv { has_wayland: true, has_x11: false }
+    let x11_only = DisplayEnv { has_wayland: false, has_x11: true }
+    let none = DisplayEnv { has_wayland: false, has_x11: false }
+    assert plt_select_platform("headless", both) == .Headless
+    assert plt_select_platform("x11", wayland_only) == .X11
+    assert plt_select_platform("wayland", x11_only) == .Wayland
+    assert plt_select_platform("X11", both) == .X11
+    assert plt_select_platform("Wayland", none) == .Wayland
+    assert plt_select_platform("HEADLESS", both) == .Headless
 
     // Backend name strings match expected lowercase identifiers.
     assert plt_platform_backend_name(.Wayland) == "wayland"
@@ -16,15 +20,19 @@ test "platform selector respects BONE_PLATFORM priority over env displays" {
 }
 
 test "platform selector falls back WAYLAND_DISPLAY -> DISPLAY -> Headless" {
-    assert plt_select_platform("", true, true) == .Wayland
-    assert plt_select_platform("", true, false) == .Wayland
-    assert plt_select_platform("", false, true) == .X11
-    assert plt_select_platform("", false, false) == .Headless
+    let both = DisplayEnv { has_wayland: true, has_x11: true }
+    let wayland_only = DisplayEnv { has_wayland: true, has_x11: false }
+    let x11_only = DisplayEnv { has_wayland: false, has_x11: true }
+    let none = DisplayEnv { has_wayland: false, has_x11: false }
+    assert plt_select_platform("", both) == .Wayland
+    assert plt_select_platform("", wayland_only) == .Wayland
+    assert plt_select_platform("", x11_only) == .X11
+    assert plt_select_platform("", none) == .Headless
 
     // Unrecognized override falls through to display detection.
-    assert plt_select_platform("unknown", true, true) == .Wayland
-    assert plt_select_platform("unknown", false, true) == .X11
-    assert plt_select_platform("unknown", false, false) == .Headless
+    assert plt_select_platform("unknown", both) == .Wayland
+    assert plt_select_platform("unknown", x11_only) == .X11
+    assert plt_select_platform("unknown", none) == .Headless
 
     // Checked override parser returns BoneError::InvalidArgument on unknown names.
     match plt_parse_platform_override("bogus") {

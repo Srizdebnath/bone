@@ -10,7 +10,7 @@ fn audio_approx_eq(a: f32, b: f32, eps: f32) -> bool {
 
 test "audio source play pause stop and play_on_awake transitions" {
     let clip_id = asset_id_from_path("sfx/jump.wav")
-    let src = audio_source_2d(clip_id, 0.8, false, true)
+    let src = audio_source_2d(clip_id, 0.8, AudioPlaybackFlags { looping: false, play_on_awake: true })
     assert src.state == .Stopped
     assert src.playhead_frame == 0
 
@@ -43,7 +43,7 @@ test "audio source play pause stop and play_on_awake transitions" {
 test "master mute and 2d volume scaling" {
     let mixer = audio_mixer_new(48000)
     let clip_id = asset_id_from_path("music/theme.wav")
-    let src = audio_source_2d(clip_id, 0.5, true, false)
+    let src = audio_source_2d(clip_id, 0.5, AudioPlaybackFlags { looping: true, play_on_awake: false })
 
     // Stopped source yields zero gain.
     let stopped_gains = audio_compute_source_gains(mixer, src)
@@ -122,7 +122,7 @@ test "output clamping and recording audio output sink" {
         samples: [0.8, -0.8, 0.5, -0.5]
     }
     let clip_id = asset_id_from_path("sfx/loud.wav")
-    let src = audio_source_2d(clip_id, 1.0, false, false)
+    let src = audio_source_2d(clip_id, 1.0, AudioPlaybackFlags { looping: false, play_on_awake: false })
     audio_source_play(mut src)
 
     let out: Vec<f32> = Vec.filled(8, 0.0)
@@ -169,17 +169,17 @@ test "3d audio source setters, mixer listener, buffer clamp, and stereo gain" {
 
     let clip_id = asset_id_from_path("sfx/footstep.wav")
     // Invalid negative min_distance and max_distance < min_distance are sanitized.
-    let src = audio_source_3d(clip_id, vec3(0.0, 0.0, -4.0), -0.5, -2.0, -5.0, false, false)
+    let src = audio_source_3d(clip_id, vec3(0.0, 0.0, -4.0), -0.5, -2.0, -5.0, AudioPlaybackFlags { looping: false, play_on_awake: false })
     assert src.spatial_mode == .ThreeD
     assert src.volume == 0.0
     assert src.min_distance == 0.0
     assert src.max_distance == 0.0
 
-    let src_clamped_max = audio_source_3d(clip_id, vec3(0.0, 0.0, -4.0), 0.5, 4.0, 2.0, false, false)
+    let src_clamped_max = audio_source_3d(clip_id, vec3(0.0, 0.0, -4.0), 0.5, 4.0, 2.0, AudioPlaybackFlags { looping: false, play_on_awake: false })
     assert src_clamped_max.min_distance == 4.0
     assert src_clamped_max.max_distance == 4.0
 
-    let src3d = audio_source_3d(clip_id, vec3(5.0, 0.0, 0.0), 1.0, 1.0, 10.0, true, false)
+    let src3d = audio_source_3d(clip_id, vec3(5.0, 0.0, 0.0), 1.0, 1.0, 10.0, AudioPlaybackFlags { looping: true, play_on_awake: false })
     audio_source_set_volume(mut src3d, 0.5)
     assert audio_approx_eq(src3d.volume, 0.5, 0.0001)
     audio_source_set_volume(mut src3d, -1.0)

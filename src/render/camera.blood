@@ -41,7 +41,7 @@ pub fn color4_to_rgba8(c: Color4) -> Rgba8 {
 }
 
 /// Camera state pairing a CameraDesc with viewport dimensions and pose (FR-REN-008).
-@derive(Copy, Eq)
+@derive(Eq)
 pub struct Camera {
     pub desc: CameraDesc
     pub viewport_width: u32
@@ -104,12 +104,18 @@ pub struct BackendSelection {
     pub fallback_reason: str
 }
 
+/// Availability of hardware rendering backends on the current host.
+@derive(Copy, Eq)
+pub struct BackendAvailability {
+    pub vulkan: bool
+    pub opengl: bool
+}
+
 /// Resolves the active rendering backend from config and backend availability.
 /// Honors `config.force_init_failure` to force automatic fallback to Software (FR-REN-005).
 pub fn select_backend_with_availability(
     config: RendererConfig,
-    vulkan_available: bool,
-    gl_available: bool,
+    availability: BackendAvailability,
 ) -> BackendSelection {
     let req = config.preferred
     if (req == .Software || req == .NullSimOnly) {
@@ -142,7 +148,7 @@ pub fn select_backend_with_availability(
         }
     }
 
-    if (req == .Vulkan && vulkan_available) {
+    if (req == .Vulkan && availability.vulkan) {
         return BackendSelection {
             requested: req
             active: .Vulkan
@@ -151,7 +157,7 @@ pub fn select_backend_with_availability(
         }
     }
 
-    if (req == .OpenGL && gl_available) {
+    if (req == .OpenGL && availability.opengl) {
         return BackendSelection {
             requested: req
             active: .OpenGL
@@ -170,7 +176,7 @@ pub fn select_backend_with_availability(
     }
 
     let step = fallback_backend_after(req)
-    if (step == .OpenGL && gl_available) {
+    if (step == .OpenGL && availability.opengl) {
         return BackendSelection {
             requested: req
             active: .OpenGL
@@ -189,5 +195,5 @@ pub fn select_backend_with_availability(
 
 /// Convenience selector assuming default availability and honoring `force_init_failure`.
 pub fn select_backend(config: RendererConfig) -> BackendSelection {
-    select_backend_with_availability(config, true, true)
+    select_backend_with_availability(config, BackendAvailability { vulkan: true, opengl: true })
 }

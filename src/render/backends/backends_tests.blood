@@ -202,14 +202,14 @@ test "full Vulkan -> OpenGL -> Software fallback matrix reports fallback_occurre
     }
 
     // 1. Vulkan available -> active Vulkan, no fallback
-    let sel_vk = select_backend_with_availability(base_cfg, true, true)
+    let sel_vk = select_backend_with_availability(base_cfg, BackendAvailability { vulkan: true, opengl: true })
     assert sel_vk.requested == .Vulkan
     assert sel_vk.active == .Vulkan
     assert !sel_vk.fallback_occurred
     assert sel_vk.fallback_reason == ""
 
     // 2. Vulkan unavailable, OpenGL available -> fallback to OpenGL
-    let sel_gl = select_backend_with_availability(base_cfg, false, true)
+    let sel_gl = select_backend_with_availability(base_cfg, BackendAvailability { vulkan: false, opengl: true })
     assert sel_gl.requested == .Vulkan
     assert sel_gl.active == .OpenGL
     assert sel_gl.fallback_occurred
@@ -226,7 +226,7 @@ test "full Vulkan -> OpenGL -> Software fallback matrix reports fallback_occurre
     }
 
     // 3. Both Vulkan and OpenGL unavailable -> fallback to Software
-    let sel_sw = select_backend_with_availability(base_cfg, false, false)
+    let sel_sw = select_backend_with_availability(base_cfg, BackendAvailability { vulkan: false, opengl: false })
     assert sel_sw.requested == .Vulkan
     assert sel_sw.active == .Software
     assert sel_sw.fallback_occurred
@@ -242,7 +242,7 @@ test "full Vulkan -> OpenGL -> Software fallback matrix reports fallback_occurre
         height: 720
         force_init_failure: false
     }
-    let sel_gl_sw = select_backend_with_availability(gl_cfg, false, false)
+    let sel_gl_sw = select_backend_with_availability(gl_cfg, BackendAvailability { vulkan: false, opengl: false })
     assert sel_gl_sw.requested == .OpenGL
     assert sel_gl_sw.active == .Software
     assert sel_gl_sw.fallback_occurred
@@ -258,7 +258,7 @@ test "full Vulkan -> OpenGL -> Software fallback matrix reports fallback_occurre
         height: 720
         force_init_failure: false
     }
-    let sel_strict = select_backend_with_availability(strict_cfg, false, true)
+    let sel_strict = select_backend_with_availability(strict_cfg, BackendAvailability { vulkan: false, opengl: true })
     assert sel_strict.requested == .Vulkan
     assert sel_strict.active == .Vulkan
     assert !sel_strict.fallback_occurred
@@ -274,7 +274,7 @@ test "full Vulkan -> OpenGL -> Software fallback matrix reports fallback_occurre
         height: 720
         force_init_failure: true
     }
-    let sel_forced = select_backend_with_availability(forced_cfg, true, true)
+    let sel_forced = select_backend_with_availability(forced_cfg, BackendAvailability { vulkan: true, opengl: true })
     assert sel_forced.requested == .Vulkan
     assert sel_forced.active == .Software
     assert sel_forced.fallback_occurred
