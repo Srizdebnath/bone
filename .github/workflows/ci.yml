@@ -1,0 +1,52 @@
+name: Bone CI
+
+on:
+  push:
+    branches:
+      - main
+      - "feat/**"
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check-and-test:
+    name: Blood check & test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Clang 16+
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang curl
+
+      - name: Install Blood 0.0.28
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.28
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Verify Blood version
+        run: blood --version
+
+      - name: Reject disallowed C-style block comments in .blood files
+        run: |
+          if grep -rn '/\*' src/ samples/ 2>/dev/null; then
+            echo "Found disallowed C-style block comment in Blood source."
+            exit 1
+          fi
+
+      - name: Run blood check
+        run: blood check
+
+      - name: Run blood test
+        run: blood test
