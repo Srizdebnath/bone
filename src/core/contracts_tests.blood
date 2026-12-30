@@ -1,0 +1,72 @@
+// Bone WP-0 Unit Tests — Core Contracts & RHI Interface
+
+test "handle validity and canonical pair ordering" {
+    let invalid = handle_invalid()
+    assert !handle_is_valid(invalid)
+
+    let h = handle_new(0, 7, 1)
+    assert handle_is_valid(h)
+    assert handle_same_slot(h, handle_new(0, 7, 1))
+    assert !handle_same_slot(h, handle_new(0, 7, 2))
+
+    let p1 = pair_key_canonical(10, 3)
+    let p2 = pair_key_canonical(3, 10)
+    assert p1.a == 3
+    assert p1.b == 10
+    assert p1 == p2
+}
+
+test "time state fixed timestep accumulator and pause" {
+    let t = time_state_new()
+    let steps = time_state_tick(mut t, 0.05)
+    assert steps == 3
+    assert t.frame_index == 1
+
+    time_state_pause(mut t)
+    let paused_steps = time_state_tick(mut t, 0.1)
+    assert paused_steps == 0
+    assert t.scaled_dt == 0.0
+
+    time_state_resume(mut t)
+    time_state_set_scale(mut t, -2.0)
+    assert t.time_scale == 0.0
+}
+
+test "asset id path hash is deterministic and non-zero" {
+    let a = asset_id_from_path("textures/player.png")
+    let b = asset_id_from_path("textures/player.png")
+    let c = asset_id_from_path("textures/enemy.png")
+    assert a.raw != 0
+    assert a == b
+    assert a != c
+}
+
+test "renderer fallback chain terminates at software" {
+    assert fallback_backend_after(.Vulkan) == .OpenGL
+    assert fallback_backend_after(.OpenGL) == .Software
+    assert fallback_backend_after(.Software) == .Software
+}
+
+test "vec3 cross product and aabb overlap" {
+    let x = vec3(1.0, 0.0, 0.0)
+    let y = vec3(0.0, 1.0, 0.0)
+    let z = vec3_cross(x, y)
+    assert z.z == 1.0
+
+    let a = Aabb2D { min: vec2(0.0, 0.0), max: vec2(2.0, 2.0) }
+    let b = Aabb2D { min: vec2(1.0, 1.0), max: vec2(3.0, 3.0) }
+    let c = Aabb2D { min: vec2(5.0, 5.0), max: vec2(6.0, 6.0) }
+    assert aabb2d_overlaps(a, b)
+    assert !aabb2d_overlaps(a, c)
+}
+
+test "bone error recoverability and scene ir defaults" {
+    let e1 = bone_error(.BackendInitFailed, "render", "no Vulkan driver")
+    let e2 = bone_error(.StaleHandle, "core", "handle expired")
+    assert bone_error_is_recoverable(e1)
+    assert !bone_error_is_recoverable(e2)
+
+    let sc = scene_data_empty("main")
+    assert sc.schema_version == SCENE_SCHEMA_VERSION
+    assert sc.objects.len() == 0
+}

@@ -1,0 +1,81 @@
+// Bone Core — Canonical SceneData IR (FR-AST-005, IF-002, IF-003)
+// Shared by JSON authoring format and little-endian BNSC binary runtime cache.
+
+pub const SCENE_SCHEMA_VERSION: u16 = 1
+pub const BNSC_ENDIAN_TAG: u32 = 16909060
+
+@derive(Eq)
+pub enum PropValue {
+    Bool(bool)
+    I64(i64)
+    F32(f32)
+    Text(str)
+    AssetRef(str)
+}
+
+pub struct PropEntry {
+    pub key: str
+    pub value: PropValue
+}
+
+pub struct ComponentData {
+    pub type_name: str
+    pub enabled: bool
+    pub props: Vec<PropEntry>
+}
+
+pub struct GameObjectData {
+    pub id: u32
+    pub parent_id: Option<u32>
+    pub name: str
+    pub tag: str
+    pub active: bool
+    pub pos_x: f32
+    pub pos_y: f32
+    pub pos_z: f32
+    pub rot_x: f32
+    pub rot_y: f32
+    pub rot_z: f32
+    pub rot_w: f32
+    pub scale_x: f32
+    pub scale_y: f32
+    pub scale_z: f32
+    pub components: Vec<ComponentData>
+}
+
+pub struct SceneData {
+    pub schema_version: u16
+    pub name: str
+    pub objects: Vec<GameObjectData>
+    pub assets: Vec<str>
+}
+
+pub fn scene_data_empty(name: str) -> SceneData {
+    SceneData {
+        schema_version: SCENE_SCHEMA_VERSION
+        name: name.clone()
+        objects: []
+        assets: []
+    }
+}
+
+pub fn game_object_data_default(id: u32, name: str) -> GameObjectData {
+    GameObjectData {
+        id: id
+        parent_id: .None
+        name: name.clone()
+        tag: ""
+        active: true
+        pos_x: 0.0
+        pos_y: 0.0
+        pos_z: 0.0
+        rot_x: 0.0
+        rot_y: 0.0
+        rot_z: 0.0
+        rot_w: 1.0
+        scale_x: 1.0
+        scale_y: 1.0
+        scale_z: 1.0
+        components: []
+    }
+}

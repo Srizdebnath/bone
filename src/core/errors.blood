@@ -1,0 +1,55 @@
+// Bone Core — Unified Error Types (FR-AST-008, NFR-REL-002, ADR-001 §1)
+// All load, import, serialization, and backend failures return typed errors.
+
+@derive(Eq)
+pub enum ErrorKind {
+    InvalidArgument
+    StaleHandle
+    NotFound
+    OutOfBounds
+    InvalidJson
+    InvalidBinaryCache
+    UnsupportedFormat
+    AssetImportFailed
+    BackendInitFailed
+    BackendRuntimeFailed
+    PlatformError
+    AudioError
+    SceneCycle
+    BudgetExceeded
+}
+
+pub struct BoneError {
+    pub kind: ErrorKind
+    pub subsystem: str
+    pub message: str
+    pub offset: u64
+}
+
+pub fn bone_error(kind: ErrorKind, subsystem: str, message: str) -> BoneError {
+    BoneError {
+        kind: kind.clone()
+        subsystem: subsystem.clone()
+        message: message.clone()
+        offset: 0
+    }
+}
+
+pub fn bone_error_at(kind: ErrorKind, subsystem: str, message: str, offset: u64) -> BoneError {
+    BoneError {
+        kind: kind.clone()
+        subsystem: subsystem.clone()
+        message: message.clone()
+        offset: offset
+    }
+}
+
+pub fn bone_error_is_recoverable(err: BoneError) -> bool {
+    match (err.kind) {
+        .BackendInitFailed => true
+        .InvalidBinaryCache => true
+        .NotFound => true
+        .UnsupportedFormat => true
+        _ => false
+    }
+}

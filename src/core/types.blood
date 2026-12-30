@@ -1,0 +1,191 @@
+// Bone Core — Shared Math & Transform POD Types (ADR-001 §2, §3)
+// Simulation math uses f32 for cross-platform determinism (FR-PHY-009).
+
+@derive(Copy, Eq)
+pub struct Vec2 {
+    pub x: f32
+    pub y: f32
+}
+
+pub fn vec2(x: f32, y: f32) -> Vec2 {
+    Vec2 { x: x, y: y }
+}
+
+pub fn vec2_zero() -> Vec2 {
+    Vec2 { x: 0.0, y: 0.0 }
+}
+
+pub fn vec2_add(a: Vec2, b: Vec2) -> Vec2 {
+    Vec2 { x: a.x + b.x, y: a.y + b.y }
+}
+
+pub fn vec2_sub(a: Vec2, b: Vec2) -> Vec2 {
+    Vec2 { x: a.x - b.x, y: a.y - b.y }
+}
+
+pub fn vec2_scale(a: Vec2, s: f32) -> Vec2 {
+    Vec2 { x: a.x * s, y: a.y * s }
+}
+
+pub fn vec2_dot(a: Vec2, b: Vec2) -> f32 {
+    a.x * b.x + a.y * b.y
+}
+
+pub fn vec2_len_sq(a: Vec2) -> f32 {
+    a.x * a.x + a.y * a.y
+}
+
+@derive(Copy, Eq)
+pub struct Vec3 {
+    pub x: f32
+    pub y: f32
+    pub z: f32
+}
+
+pub fn vec3(x: f32, y: f32, z: f32) -> Vec3 {
+    Vec3 { x: x, y: y, z: z }
+}
+
+pub fn vec3_zero() -> Vec3 {
+    Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+}
+
+pub fn vec3_one() -> Vec3 {
+    Vec3 { x: 1.0, y: 1.0, z: 1.0 }
+}
+
+pub fn vec3_add(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z }
+}
+
+pub fn vec3_sub(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }
+}
+
+pub fn vec3_scale(a: Vec3, s: f32) -> Vec3 {
+    Vec3 { x: a.x * s, y: a.y * s, z: a.z * s }
+}
+
+pub fn vec3_dot(a: Vec3, b: Vec3) -> f32 {
+    a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+pub fn vec3_cross(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 {
+        x: a.y * b.z - a.z * b.y
+        y: a.z * b.x - a.x * b.z
+        z: a.x * b.y - a.y * b.x
+    }
+}
+
+pub fn vec3_len_sq(a: Vec3) -> f32 {
+    a.x * a.x + a.y * a.y + a.z * a.z
+}
+
+@derive(Copy, Eq)
+pub struct Vec4 {
+    pub x: f32
+    pub y: f32
+    pub z: f32
+    pub w: f32
+}
+
+pub fn vec4(x: f32, y: f32, z: f32, w: f32) -> Vec4 {
+    Vec4 { x: x, y: y, z: z, w: w }
+}
+
+@derive(Copy, Eq)
+pub struct Quat {
+    pub x: f32
+    pub y: f32
+    pub z: f32
+    pub w: f32
+}
+
+pub fn quat_identity() -> Quat {
+    Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+}
+
+@derive(Copy, Eq)
+pub struct Color4 {
+    pub r: f32
+    pub g: f32
+    pub b: f32
+    pub a: f32
+}
+
+pub fn color4(r: f32, g: f32, b: f32, a: f32) -> Color4 {
+    Color4 { r: r, g: g, b: b, a: a }
+}
+
+pub fn color4_white() -> Color4 {
+    Color4 { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+}
+
+pub fn color4_black() -> Color4 {
+    Color4 { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
+}
+
+@derive(Copy, Eq)
+pub struct Rect {
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+}
+
+pub fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect { x: x, y: y, w: w, h: h }
+}
+
+pub fn rect_unit() -> Rect {
+    Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }
+}
+
+/// Local Transform stored per GameObject (FR-CORE-003, IF-002).
+@derive(Copy, Eq)
+pub struct Transform {
+    pub position: Vec3
+    pub rotation: Quat
+    pub scale: Vec3
+}
+
+pub fn transform_identity() -> Transform {
+    Transform {
+        position: vec3_zero()
+        rotation: quat_identity()
+        scale: vec3_one()
+    }
+}
+
+pub fn transform_at(x: f32, y: f32, z: f32) -> Transform {
+    Transform {
+        position: vec3(x, y, z)
+        rotation: quat_identity()
+        scale: vec3_one()
+    }
+}
+
+/// 2D axis-aligned bounding box.
+@derive(Copy, Eq)
+pub struct Aabb2D {
+    pub min: Vec2
+    pub max: Vec2
+}
+
+pub fn aabb2d_overlaps(a: Aabb2D, b: Aabb2D) -> bool {
+    a.min.x <= b.max.x && a.max.x >= b.min.x && a.min.y <= b.max.y && a.max.y >= b.min.y
+}
+
+/// 3D axis-aligned bounding box.
+@derive(Copy, Eq)
+pub struct Aabb3D {
+    pub min: Vec3
+    pub max: Vec3
+}
+
+pub fn aabb3d_overlaps(a: Aabb3D, b: Aabb3D) -> bool {
+    a.min.x <= b.max.x && a.max.x >= b.min.x &&
+    a.min.y <= b.max.y && a.max.y >= b.min.y &&
+    a.min.z <= b.max.z && a.max.z >= b.min.z
+}

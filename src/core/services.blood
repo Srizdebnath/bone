@@ -1,0 +1,164 @@
+// Bone Core — Root Service Contracts & Config Types (IF-001, FR-CORE-002, FR-PLT-005)
+// Defines the 7 root service boundaries: ClockService, RngService, FsService,
+// WindowService, AudioOutputService, InputService, LoggerService.
+
+/// Fixed simulation timestep default (60 Hz) in f64 (FR-CORE-001, A10).
+pub const FIXED_DT_F64: f64 = 1.0 / 60.0
+pub const FIXED_DT_F32: f32 = 1.0 / 60.0
+pub const MAX_FRAME_DT_F64: f64 = 0.25
+pub const MAX_PHYSICS_STEPS_PER_FRAME: u32 = 5
+
+/// Deterministic clock & time-scale state exposed by ClockService (FR-CORE-002).
+@derive(Copy, Eq)
+pub struct TimeState {
+    pub elapsed_secs: f64
+    pub unscaled_dt: f64
+    pub scaled_dt: f64
+    pub accumulator: f64
+    pub time_scale: f64
+    pub frame_index: u64
+    pub paused: bool
+}
+
+pub fn time_state_new() -> TimeState {
+    TimeState {
+        elapsed_secs: 0.0
+        unscaled_dt: 0.0
+        scaled_dt: 0.0
+        accumulator: 0.0
+        time_scale: 1.0
+        frame_index: 0
+        paused: false
+    }
+}
+
+pub fn time_state_pause(mut state: TimeState) {
+    state.paused = true
+}
+
+pub fn time_state_resume(mut state: TimeState) {
+    state.paused = false
+}
+
+pub fn time_state_set_scale(mut state: TimeState, scale: f64) {
+    if (scale < 0.0) {
+        state.time_scale = 0.0
+    } else {
+        state.time_scale = scale
+    }
+}
+
+/// Advances the fixed-timestep accumulator and returns how many physics substeps to run.
+pub fn time_state_tick(mut state: TimeState, raw_dt: f64) -> u32 {
+    let clamped = if (raw_dt < 0.0) {
+        0.0
+    } else if (raw_dt > MAX_FRAME_DT_F64) {
+        MAX_FRAME_DT_F64
+    } else {
+        raw_dt
+    }
+    state.unscaled_dt = clamped
+    state.frame_index += 1
+    if (state.paused) {
+        state.scaled_dt = 0.0
+        return 0
+    }
+    let dt = clamped * state.time_scale
+    state.scaled_dt = dt
+    state.elapsed_secs += dt
+    state.accumulator += dt
+    let steps: u32 = 0
+    while (state.accumulator >= FIXED_DT_F64 && steps < MAX_PHYSICS_STEPS_PER_FRAME) {
+        state.accumulator -= FIXED_DT_F64
+        steps += 1
+    }
+    steps
+}
+
+pub fn time_state_alpha(state: TimeState) -> f32 {
+    (state.accumulator / FIXED_DT_F64).to_f32()
+}
+
+/// Window presentation mode (FR-PLT-005).
+@derive(Copy, Eq)
+pub enum WindowMode {
+    Windowed
+    Borderless
+    Fullscreen
+    Headless
+}
+
+pub struct WindowConfig {
+    pub title: str
+    pub width: u32
+    pub height: u32
+    pub resizable: bool
+    pub mode: WindowMode
+}
+
+pub fn window_config_headless(width: u32, height: u32) -> WindowConfig {
+    WindowConfig {
+        title: "Bone Headless"
+        width: width
+        height: height
+        resizable: false
+        mode: .Headless
+    }
+}
+
+/// Log severity levels for LoggerService.
+@derive(Copy, Eq)
+pub enum LogLevel {
+    Trace
+    Debug
+    Info
+    Warn
+    Error
+}
+
+/// Headless engine execution mode (FR-CORE-007, IF-006).
+@derive(Copy, Eq)
+pub enum EngineMode {
+    Windowed
+    OffscreenSoftware
+    NullSimOnly
+}
+
+/// Normalized key codes shared between Platform and InputService (FR-INP-001).
+@derive(Copy, Eq, Hash)
+pub enum KeyCode {
+    Unknown
+    Escape
+    Space
+    Enter
+    Up
+    Down
+    Left
+    Right
+    W
+    A
+    S
+    D
+    Q
+    E
+}
+
+@derive(Copy, Eq, Hash)
+pub enum MouseButton {
+    Left
+    Right
+    Middle
+}
+
+/// Synthetic/platform input event injected into InputService (FR-INP-005).
+@derive(Copy, Eq)
+pub enum InputEvent {
+    KeyDown(KeyCode)
+    KeyUp(KeyCode)
+    MouseMove(f32, f32)
+    MouseButtonDown(MouseButton)
+    MouseButtonUp(MouseButton)
+    MouseScroll(f32, f32)
+    GamepadButton(u8, u8, bool)
+    GamepadAxis(u8, u8, f32)
+}
