@@ -1,0 +1,225 @@
+// Bone Assets — Little-Endian BNSC Binary Scene Cache Header (FR-AST-005, FR-AST-008, IF-003)
+// Wire layout (24 bytes, all multi-byte integers little-endian):
+//   [0..4)   magic:          "BNSC" (0x42, 0x4E, 0x53, 0x43)
+//   [4..6)   schema_version: u16
+//   [6..8)   flags:          u16 (reserved, 0)
+//   [8..12)  endian_tag:     u32 (BNSC_ENDIAN_TAG = 0x01020304)
+//   [12..16) section_count:  u32
+//   [16..20) payload_len:    u32
+//   [20..24) crc32:          u32 (IEEE 802.3 CRC32 over payload bytes)
+
+pub const BNSC_MAGIC_0: u8 = 66
+pub const BNSC_MAGIC_1: u8 = 78
+pub const BNSC_MAGIC_2: u8 = 83
+pub const BNSC_MAGIC_3: u8 = 67
+pub const BNSC_HEADER_SIZE: u64 = 24
+pub const BNSC_CRC32_POLY: u32 = 3988292384
+
+/// Decoded BNSC binary runtime cache header.
+@derive(Copy, Eq)
+pub struct BnscHeader {
+    pub schema_version: u16
+    pub flags: u16
+    pub endian_tag: u32
+    pub section_count: u32
+    pub payload_len: u32
+    pub crc32: u32
+}
+
+/// Decoded BNSC header paired with its verified payload slice.
+pub struct BnscEnvelope {
+    pub header: BnscHeader
+    pub payload: Vec<u8>
+}
+
+/// Constructs a default valid BNSC header for the current schema version.
+pub fn bnsc_header_new(section_count: u32, payload_len: u32, crc32: u32) -> BnscHeader {
+    BnscHeader {
+        schema_version: SCENE_SCHEMA_VERSION
+        flags: 0
+        endian_tag: BNSC_ENDIAN_TAG
+        section_count: section_count
+        payload_len: payload_len
+        crc32: crc32
+    }
+}
+
+/// Computes the deterministic IEEE 802.3 CRC32 checksum of a byte buffer.
+@overflow(wrap)
+pub fn bnsc_crc32(data: Vec<u8>) -> u32 {
+    let crc: u32 = 4294967295
+    let n: u64 = data.len()
+    for i in 0..n {
+        let b: u32 = data[i].to_u32()
+        crc = crc ^ b
+        for _bit in 0..8 {
+            if ((crc & 1) != 0) {
+                crc = (crc >> 1) ^ BNSC_CRC32_POLY
+            } else {
+                crc = crc >> 1
+            }
+        }
+    }
+    crc ^ 4294967295
+}
+
+/// Computes the deterministic IEEE 802.3 CRC32 checksum over a sub-range [start, start + len).
+@overflow(wrap)
+pub fn bnsc_crc32_range(data: Vec<u8>, start: u64, len: u64) -> u32 {
+    let crc: u32 = 4294967295
+    let end: u64 = start + len
+    for i in start..end {
+        let b: u32 = data[i].to_u32()
+        crc = crc ^ b
+        for _bit in 0..8 {
+            if ((crc & 1) != 0) {
+                crc = (crc >> 1) ^ BNSC_CRC32_POLY
+            } else {
+                crc = crc >> 1
+            }
+        }
+    }
+    crc ^ 4294967295
+}
+
+/// Appends a u16 in little-endian byte order.
+@overflow(wrap)
+pub fn bnsc_push_u16_le(mut out: Vec<u8>, v: u16) {
+    out.push((v & 255).to_u8())
+    out.push(((v >> 8) & 255).to_u8())
+}
+
+/// Appends a u32 in little-endian byte order.
+@overflow(wrap)
+pub fn bnsc_push_u32_le(mut out: Vec<u8>, v: u32) {
+    out.push((v & 255).to_u8())
+    out.push(((v >> 8) & 255).to_u8())
+    out.push(((v >> 16) & 255).to_u8())
+    out.push(((v >> 24) & 255).to_u8())
+}
+
+/// Reads a u16 in little-endian byte order from buf at offset.
+@overflow(wrap)
+pub fn bnsc_read_u16_le(buf: Vec<u8>, offset: u64) -> Result<u16, BoneError> {
+    if (offset + 2 > buf.len()) {
+        return .Err(bone_error_at(.InvalidBinaryCache, "bnsc", "truncated u16", offset))
+    }
+    let b0: u16 = buf[offset].to_u16()
+    let b1: u16 = buf[offset + 1].to_u16()
+    .Ok(b0 | (b1 << 8))
+}
+
+/// Reads a u32 in little-endian byte order from buf at offset.
+@overflow(wrap)
+pub fn bnsc_read_u32_le(buf: Vec<u8>, offset: u64) -> Result<u32, BoneError> {
+    if (offset + 4 > buf.len()) {
+        return .Err(bone_error_at(.InvalidBinaryCache, "bnsc", "truncated u32", offset))
+    }
+    let b0: u32 = buf[offset].to_u32()
+    let b1: u32 = buf[offset + 1].to_u32()
+    let b2: u32 = buf[offset + 2].to_u32()
+    let b3: u32 = buf[offset + 3].to_u32()
+    .Ok(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24))
+}
+
+/// Encodes a BNSC header into exactly BNSC_HEADER_SIZE (24) little-endian bytes.
+pub fn bnsc_encode_header(header: BnscHeader) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push(BNSC_MAGIC_0)
+    out.push(BNSC_MAGIC_1)
+    out.push(BNSC_MAGIC_2)
+    out.push(BNSC_MAGIC_3)
+    bnsc_push_u16_le(mut out, header.schema_version)
+    bnsc_push_u16_le(mut out, header.flags)
+    bnsc_push_u32_le(mut out, header.endian_tag)
+    bnsc_push_u32_le(mut out, header.section_count)
+    bnsc_push_u32_le(mut out, header.payload_len)
+    bnsc_push_u32_le(mut out, header.crc32)
+    out
+}
+
+/// Decodes and validates a BNSC header from the start of buf.
+/// Never panics; returns typed InvalidBinaryCache on any malformed input.
+pub fn bnsc_decode_header(buf: Vec<u8>) -> Result<BnscHeader, BoneError> {
+    if (buf.len() < BNSC_HEADER_SIZE) {
+        return .Err(bone_error_at(.InvalidBinaryCache, "bnsc", "truncated BNSC header", buf.len()))
+    }
+    if (buf[0] != BNSC_MAGIC_0 || buf[1] != BNSC_MAGIC_1 || buf[2] != BNSC_MAGIC_2 || buf[3] != BNSC_MAGIC_3) {
+        return .Err(bone_error_at(.InvalidBinaryCache, "bnsc", "invalid BNSC magic", 0))
+    }
+    let schema_version: u16 = match (bnsc_read_u16_le(buf, 4)) {
+        .Ok(v) => v
+        .Err(e) => { return .Err(e) }
+    }
+    if (schema_version != SCENE_SCHEMA_VERSION) {
+        return .Err(bone_error_at(.InvalidBinaryCache, "bnsc", "unsupported BNSC schema version", 4))
+    }
+    let flags: u16 = match (bnsc_read_u16_le(buf, 6)) {
+        .Ok(v) => v
+        .Err(e) => { return .Err(e) }
+    }
+    let endian_tag: u32 = match (bnsc_read_u32_le(buf, 8)) {
+        .Ok(v) => v
+        .Err(e) => { return .Err(e) }
+    }
+    if (endian_tag != BNSC_ENDIAN_TAG) {
+        return .Err(bone_error_at(.InvalidBinaryCache, "bnsc", "invalid BNSC endian tag", 8))
+    }
+    let section_count: u32 = match (bnsc_read_u32_le(buf, 12)) {
+        .Ok(v) => v
+        .Err(e) => { return .Err(e) }
+    }
+    let payload_len: u32 = match (bnsc_read_u32_le(buf, 16)) {
+        .Ok(v) => v
+        .Err(e) => { return .Err(e) }
+    }
+    let crc32: u32 = match (bnsc_read_u32_le(buf, 20)) {
+        .Ok(v) => v
+        .Err(e) => { return .Err(e) }
+    }
+    .Ok(BnscHeader {
+        schema_version: schema_version
+        flags: flags
+        endian_tag: endian_tag
+        section_count: section_count
+        payload_len: payload_len
+        crc32: crc32
+    })
+}
+
+/// Wraps a payload buffer in a checksummed little-endian BNSC envelope.
+pub fn bnsc_encode_envelope(section_count: u32, payload: Vec<u8>) -> Vec<u8> {
+    let checksum: u32 = bnsc_crc32(payload)
+    let header: BnscHeader = bnsc_header_new(section_count, payload.len().to_u32(), checksum)
+    let out: Vec<u8> = bnsc_encode_header(header)
+    let n: u64 = payload.len()
+    for i in 0..n {
+        out.push(payload[i])
+    }
+    out
+}
+
+/// Decodes a BNSC envelope, verifying header fields, payload length, and CRC32 checksum.
+pub fn bnsc_decode_envelope(buf: Vec<u8>) -> Result<BnscEnvelope, BoneError> {
+    let header: BnscHeader = match (bnsc_decode_header(buf)) {
+        .Ok(h) => h
+        .Err(e) => { return .Err(e) }
+    }
+    let plen: u64 = header.payload_len.to_u64()
+    let expected_total: u64 = BNSC_HEADER_SIZE + plen
+    if (buf.len() < expected_total) {
+        return .Err(bone_error_at(.InvalidBinaryCache, "bnsc", "truncated BNSC payload", buf.len()))
+    }
+    let actual_crc: u32 = bnsc_crc32_range(buf, BNSC_HEADER_SIZE, plen)
+    if (actual_crc != header.crc32) {
+        return .Err(bone_error_at(.InvalidBinaryCache, "bnsc", "BNSC payload CRC32 mismatch", 20))
+    }
+    let payload: Vec<u8> = []
+    for i in BNSC_HEADER_SIZE..expected_total {
+        payload.push(buf[i])
+    }
+    .Ok(BnscEnvelope {
+        header: header
+        payload: payload
+    })
+}

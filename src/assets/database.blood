@@ -1,0 +1,156 @@
+// Bone Assets — AssetDatabase & 2-Stage Invalidation (FR-AST-004, FR-AST-006, FR-AST-008)
+// Tracks AssetId, normalized path, mtime_ns, content hash, and importer_version.
+// Stage 1: fast skip when mtime_ns and importer_version are unchanged.
+// Stage 2: when mtime_ns changed, skip if content_hash and importer_version match.
+
+/// Metadata record for a single imported asset.
+@derive(Eq)
+pub struct AssetEntry {
+    pub id: AssetId
+    pub path: str
+    pub mtime_ns: u64
+    pub content_hash: u64
+    pub importer_version: u32
+}
+
+/// In-memory asset database table keyed by deterministic AssetId.
+pub struct AssetDatabase {
+    pub entries: Vec<AssetEntry>
+}
+
+/// Creates a new empty AssetDatabase.
+pub fn asset_db_new() -> AssetDatabase {
+    AssetDatabase {
+        entries: []
+    }
+}
+
+/// Creates an AssetEntry deriving its AssetId from path.
+pub fn asset_entry_new(path: str, mtime_ns: u64, content_hash: u64, importer_version: u32) -> AssetEntry {
+    AssetEntry {
+        id: asset_id_from_path(path)
+        path: path.clone()
+        mtime_ns: mtime_ns
+        content_hash: content_hash
+        importer_version: importer_version
+    }
+}
+
+/// Returns the number of tracked entries.
+pub fn asset_db_len(db: AssetDatabase) -> u64 {
+    db.entries.len()
+}
+
+/// Looks up an entry index by AssetId, returning None if absent.
+pub fn asset_db_find_index(db: AssetDatabase, id: AssetId) -> Option<u64> {
+    let n: u64 = db.entries.len()
+    for i in 0..n {
+        if (db.entries[i].id == id) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Looks up an entry by AssetId.
+pub fn asset_db_find(db: AssetDatabase, id: AssetId) -> Option<AssetEntry> {
+    match (asset_db_find_index(db, id)) {
+        .Some(idx) => {
+            let e: AssetEntry = db.entries[idx]
+            .Some(AssetEntry {
+                id: e.id
+                path: e.path.clone()
+                mtime_ns: e.mtime_ns
+                content_hash: e.content_hash
+                importer_version: e.importer_version
+            })
+        }
+        .None => .None
+    }
+}
+
+/// Looks up an entry by virtual asset path.
+pub fn asset_db_find_by_path(db: AssetDatabase, path: str) -> Option<AssetEntry> {
+    asset_db_find(db, asset_id_from_path(path))
+}
+
+/// Inserts or updates an asset entry by AssetId.
+pub fn asset_db_upsert(mut db: AssetDatabase, path: str, mtime_ns: u64, content_hash: u64, importer_version: u32) -> AssetId {
+    let entry: AssetEntry = asset_entry_new(path, mtime_ns, content_hash, importer_version)
+    let id: AssetId = entry.id
+    match (asset_db_find_index(db, id)) {
+        .Some(idx) => {
+            db.entries[idx] = entry
+        }
+        .None => {
+            db.entries.push(entry)
+        }
+    }
+    id
+}
+
+/// Removes an entry by AssetId; returns true if removed.
+pub fn asset_db_remove(mut db: AssetDatabase, id: AssetId) -> bool {
+    match (asset_db_find_index(db, id)) {
+        .Some(idx) => {
+            let last: u64 = db.entries.len() - 1
+            if (idx != last) {
+                let tail: AssetEntry = db.entries[last]
+                db.entries[idx] = AssetEntry {
+                    id: tail.id
+                    path: tail.path.clone()
+                    mtime_ns: tail.mtime_ns
+                    content_hash: tail.content_hash
+                    importer_version: tail.importer_version
+                }
+            }
+            try {
+                let _dropped = db.entries.pop()?
+                true
+            } catch {
+                std.NotFound { .. } => false
+            }
+        }
+        .None => false
+    }
+}
+
+/// Pure 2-stage invalidation check for a single existing entry.
+/// Returns true when the asset must be re-imported.
+pub fn asset_entry_needs_reimport(entry: AssetEntry, mtime_ns: u64, content_hash: u64, importer_version: u32) -> bool {
+    if (entry.importer_version != importer_version) {
+        return true
+    }
+    // Stage 1: unchanged mtime skips reimport immediately.
+    if (entry.mtime_ns == mtime_ns) {
+        return false
+    }
+    // Stage 2: mtime changed, only reimport if content hash actually changed.
+    entry.content_hash != content_hash
+}
+
+/// Checks whether the asset at path requires re-import using 2-stage invalidation.
+/// Missing entries always return true.
+pub fn asset_db_needs_reimport(db: AssetDatabase, path: str, mtime_ns: u64, content_hash: u64, importer_version: u32) -> bool {
+    let id: AssetId = asset_id_from_path(path)
+    match (asset_db_find_index(db, id)) {
+        .Some(idx) => asset_entry_needs_reimport(db.entries[idx], mtime_ns, content_hash, importer_version)
+        .None => true
+    }
+}
+
+/// Updates only mtime_ns when Stage 2 confirms content_hash and importer_version are unchanged.
+/// Returns true if the entry was found and updated without needing reimport.
+pub fn asset_db_refresh_mtime(mut db: AssetDatabase, path: str, mtime_ns: u64, content_hash: u64, importer_version: u32) -> bool {
+    let id: AssetId = asset_id_from_path(path)
+    match (asset_db_find_index(db, id)) {
+        .Some(idx) => {
+            if (!asset_entry_needs_reimport(db.entries[idx], mtime_ns, content_hash, importer_version)) {
+                db.entries[idx].mtime_ns = mtime_ns
+                return true
+            }
+            false
+        }
+        .None => false
+    }
+}
