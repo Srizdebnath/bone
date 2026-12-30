@@ -1,0 +1,71 @@
+// Bone Platform — Vulkan Surface Plan & Extension Validation (FR-PLT-002, FR-PLT-003)
+// Reuses PlatformBackend (headless_window.blood) and platform extension helpers
+// plt_x11_vk_surface_extensions / plt_wayland_vk_surface_extensions.
+
+/// Planned Vulkan WSI surface configuration for a selected Linux backend.
+pub struct VkSurfacePlan {
+    pub backend: PlatformBackend
+    pub extensions: Vec<str>
+    pub headless: bool
+}
+
+/// Builds a `VkSurfacePlan` for the given `PlatformBackend`.
+/// Reuses `plt_x11_vk_surface_extensions` and `plt_wayland_vk_surface_extensions`.
+pub fn vks_plan_for_backend(backend: PlatformBackend) -> VkSurfacePlan {
+    match backend {
+        .X11 => VkSurfacePlan {
+            backend: .X11
+            extensions: plt_x11_vk_surface_extensions()
+            headless: false
+        }
+        .Wayland => VkSurfacePlan {
+            backend: .Wayland
+            extensions: plt_wayland_vk_surface_extensions()
+            headless: false
+        }
+        .Headless => VkSurfacePlan {
+            backend: .Headless
+            extensions: Vec.new()
+            headless: true
+        }
+    }
+}
+
+/// Validates that a `VkSurfacePlan` matches the extension and headless rules for its backend.
+pub fn vks_validate_plan(plan: VkSurfacePlan) -> Result<bool, BoneError> {
+    match plan.backend {
+        .Headless => {
+            if (!plan.headless) {
+                return .Err(bone_error(.InvalidArgument, "platform.vk_surface", "Headless surface plan must set headless flag"))
+            }
+            if (plan.extensions.len() > 0) {
+                return .Err(bone_error(.InvalidArgument, "platform.vk_surface", "Headless surface plan must not require WSI extensions"))
+            }
+            .Ok(true)
+        }
+        .X11 => {
+            if (plan.headless) {
+                return .Err(bone_error(.InvalidArgument, "platform.vk_surface", "X11 surface plan cannot be marked headless"))
+            }
+            if (plan.extensions.len() < 2) {
+                return .Err(bone_error(.PlatformError, "platform.vk_surface", "X11 surface plan requires VK_KHR_surface and VK_KHR_xlib_surface"))
+            }
+            if (plan.extensions[0] != PLT_VK_KHR_SURFACE_EXT || plan.extensions[1] != PLT_X11_VK_SURFACE_EXT) {
+                return .Err(bone_error(.PlatformError, "platform.vk_surface", "X11 surface plan has mismatched Vulkan extensions"))
+            }
+            .Ok(true)
+        }
+        .Wayland => {
+            if (plan.headless) {
+                return .Err(bone_error(.InvalidArgument, "platform.vk_surface", "Wayland surface plan cannot be marked headless"))
+            }
+            if (plan.extensions.len() < 2) {
+                return .Err(bone_error(.PlatformError, "platform.vk_surface", "Wayland surface plan requires VK_KHR_surface and VK_KHR_wayland_surface"))
+            }
+            if (plan.extensions[0] != PLT_VK_KHR_SURFACE_EXT || plan.extensions[1] != PLT_WAYLAND_VK_SURFACE_EXT) {
+                return .Err(bone_error(.PlatformError, "platform.vk_surface", "Wayland surface plan has mismatched Vulkan extensions"))
+            }
+            .Ok(true)
+        }
+    }
+}
