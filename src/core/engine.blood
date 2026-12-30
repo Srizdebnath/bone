@@ -1,0 +1,129 @@
+// Bone Core — Unified Engine Runtime Loop (FR-CORE-001, FR-CORE-002, FR-CORE-007, IF-006, ADR-001 §5)
+// Unifies EngineMode, TimeState, SceneManager, CommandBuffer, InputState, AudioMixer, and FrameStats
+// into a deterministic per-frame execution order: SYNC -> INPUT -> PHYSICS -> AUDIO -> RENDER/SKIP.
+
+/// Per-frame execution summary returned by `engine_step`.
+@derive(Copy, Eq)
+pub struct EngineFrameReport {
+    pub frame_index: u64
+    pub fixed_steps: u32
+    pub flushed_commands: u32
+    pub active_backend: BackendKind
+    pub paused: bool
+    pub alpha: f32
+}
+
+/// Unified Bone engine runtime owning the core simulation subsystems.
+pub struct EngineRuntime {
+    pub mode: EngineMode
+    pub time: TimeState
+    pub scenes: SceneManager
+    pub commands: CommandBuffer
+    pub input: InputState
+    pub audio: AudioMixer
+    pub frame_stats: FrameStats
+}
+
+/// Maps an EngineMode to its corresponding RHI BackendKind.
+fn engine_backend_for_mode(mode: EngineMode) -> BackendKind {
+    match mode {
+        .Windowed => .Vulkan
+        .OffscreenSoftware => .Software
+        .NullSimOnly => .NullSimOnly
+    }
+}
+
+/// Creates a new EngineRuntime configured for the given EngineMode.
+pub fn engine_new_with_mode(mode: EngineMode) -> EngineRuntime {
+    let backend = engine_backend_for_mode(mode)
+    EngineRuntime {
+        mode: mode
+        time: time_state_new()
+        scenes: scene_manager_new()
+        commands: command_buffer_new()
+        input: input_state_new()
+        audio: audio_mixer_new(AUDIO_DEFAULT_SAMPLE_RATE)
+        frame_stats: frame_stats_new(backend)
+    }
+}
+
+/// Creates a headless EngineRuntime configured for offscreen software rendering.
+pub fn engine_new_headless() -> EngineRuntime {
+    engine_new_with_mode(.OffscreenSoftware)
+}
+
+/// Creates a headless simulation-only EngineRuntime using the NullSimOnly backend.
+pub fn engine_new_sim_only() -> EngineRuntime {
+    engine_new_with_mode(.NullSimOnly)
+}
+
+/// Pauses simulation time progression.
+pub fn engine_pause(mut eng: EngineRuntime) {
+    time_state_pause(mut eng.time)
+}
+
+/// Resumes simulation time progression.
+pub fn engine_resume(mut eng: EngineRuntime) {
+    time_state_resume(mut eng.time)
+}
+
+/// Sets the simulation time scale (clamped to >= 0.0).
+pub fn engine_set_time_scale(mut eng: EngineRuntime, scale: f64) {
+    time_state_set_scale(mut eng.time, scale)
+}
+
+/// Returns true if the engine simulation clock is paused.
+pub fn engine_is_paused(eng: EngineRuntime) -> bool {
+    eng.time.paused
+}
+
+/// Returns the fixed simulation timestep in seconds as f32.
+pub fn engine_fixed_dt_f32() -> f32 {
+    FIXED_DT_F32
+}
+
+/// Returns the currently active renderer backend kind.
+pub fn engine_active_backend(eng: EngineRuntime) -> BackendKind {
+    eng.frame_stats.active_backend
+}
+
+/// Executes one deterministic engine frame in ADR-001 §5 phase order:
+/// SYNC -> INPUT -> PHYSICS (substep count) -> AUDIO -> RENDER/SKIP.
+pub fn engine_step(mut eng: EngineRuntime, raw_dt: f64) -> EngineFrameReport {
+    // Phase 1: SYNC — flush deferred structural commands into the active scene.
+    let flushed_commands: u32 = 0
+    if (!command_buffer_is_empty(eng.commands)) {
+        match scene_manager_find_index(eng.scenes, eng.scenes.active_scene_id) {
+            .Some(idx) => {
+                let flush_report = command_buffer_flush(mut eng.commands, mut eng.scenes.scenes[idx])
+                flushed_commands = flush_report.executed
+            }
+            .None => {
+                flushed_commands = 0
+            }
+        }
+    }
+
+    // Phase 2: INPUT — advance double-buffered input snapshots so edges latch cleanly.
+    input_begin_frame(mut eng.input)
+
+    // Phase 3: PHYSICS — advance fixed-timestep clock and compute substep count.
+    let fixed_steps = time_state_tick(mut eng.time, raw_dt)
+    let alpha = time_state_alpha(eng.time)
+
+    // Phase 4: AUDIO — mixer state is ready; hardware output is omitted in headless modes.
+    let _master = audio_mixer_effective_master(eng.audio)
+
+    // Phase 5: RENDER / SKIP — refresh per-frame backend statistics according to EngineMode.
+    let backend = engine_backend_for_mode(eng.mode)
+    eng.frame_stats = frame_stats_new(backend)
+
+    EngineFrameReport {
+        frame_index: eng.time.frame_index
+        fixed_steps: fixed_steps
+        flushed_commands: flushed_commands
+        active_backend: backend
+        paused: eng.time.paused
+        alpha: alpha
+    }
+}

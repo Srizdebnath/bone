@@ -1,0 +1,114 @@
+// Bone WP-23 Unit Tests — Unified EngineRuntime Loop (FR-CORE-001, FR-CORE-002, FR-CORE-007, IF-006)
+
+test "engine headless and sim-only construction and backend reporting" {
+    let headless = engine_new_headless()
+    assert headless.mode == .OffscreenSoftware
+    assert engine_active_backend(headless) == .Software
+    assert !engine_is_paused(headless)
+    assert headless.time.frame_index == 0
+    assert engine_fixed_dt_f32() > 0.016
+    assert engine_fixed_dt_f32() < 0.017
+
+    let r_head = engine_step(mut headless, 0.0)
+    assert r_head.frame_index == 1
+    assert r_head.active_backend == .Software
+    assert !r_head.paused
+
+    let sim_only = engine_new_sim_only()
+    assert sim_only.mode == .NullSimOnly
+    assert engine_active_backend(sim_only) == .NullSimOnly
+    assert !engine_is_paused(sim_only)
+
+    let r_sim = engine_step(mut sim_only, 0.0)
+    assert r_sim.frame_index == 1
+    assert r_sim.active_backend == .NullSimOnly
+    assert !r_sim.paused
+}
+
+test "engine fixed-timestep substep calculation at 60Hz" {
+    let eng = engine_new_sim_only()
+    // 0.05s at 60 Hz (1/60 ~= 0.016667s) yields 3 fixed substeps.
+    let r1 = engine_step(mut eng, 0.05)
+    assert r1.frame_index == 1
+    assert r1.fixed_steps == 3
+    assert r1.alpha >= 0.0
+    assert r1.alpha < 1.0
+    assert eng.time.elapsed_secs > 0.049
+    assert eng.time.elapsed_secs < 0.051
+}
+
+test "engine sync phase flushes deferred CommandBuffer into active scene" {
+    let eng = engine_new_headless()
+    let scene_id = scene_manager_load_single(mut eng.scenes, "Main")
+    assert scene_id_is_valid(scene_id)
+
+    command_buffer_spawn(mut eng.commands, "Player")
+    command_buffer_spawn(mut eng.commands, "Enemy")
+    assert command_buffer_len(eng.commands) == 2
+
+    let report = engine_step(mut eng, 0.0166667)
+    assert report.flushed_commands == 2
+    assert command_buffer_is_empty(eng.commands)
+    assert scene_alive_count(eng.scenes.scenes[0]) == 2
+    assert handle_is_valid(scene_find_by_name(eng.scenes.scenes[0], "Player"))
+    assert handle_is_valid(scene_find_by_name(eng.scenes.scenes[0], "Enemy"))
+}
+
+test "engine pause freezes fixed steps and elapsed time and resume restores progression" {
+    let eng = engine_new_sim_only()
+    let r1 = engine_step(mut eng, 0.05)
+    assert r1.fixed_steps == 3
+    let elapsed_before_pause = eng.time.elapsed_secs
+
+    engine_pause(mut eng)
+    assert engine_is_paused(eng)
+    let r2 = engine_step(mut eng, 0.05)
+    assert r2.paused
+    assert r2.fixed_steps == 0
+    assert r2.frame_index == 2
+    assert eng.time.elapsed_secs == elapsed_before_pause
+
+    engine_resume(mut eng)
+    assert !engine_is_paused(eng)
+    let r3 = engine_step(mut eng, 0.05)
+    assert !r3.paused
+    assert r3.fixed_steps == 3
+    assert eng.time.elapsed_secs > elapsed_before_pause
+}
+
+test "engine time scale scales simulation delta" {
+    let eng = engine_new_sim_only()
+    engine_set_time_scale(mut eng, 0.5)
+    let r1 = engine_step(mut eng, 0.1)
+    // 0.1 * 0.5 = 0.05s -> 3 fixed steps at 60 Hz.
+    assert r1.fixed_steps == 3
+    assert eng.time.elapsed_secs > 0.049
+    assert eng.time.elapsed_secs < 0.051
+}
+
+test "engine input phase advances key edge transitions across steps" {
+    let eng = engine_new_headless()
+    input_inject_event(mut eng.input, .KeyDown(.Space))
+
+    // Frame 1: Space transitions false -> true (pressed & down).
+    let r1 = engine_step(mut eng, 0.016)
+    assert r1.frame_index == 1
+    assert input_key_down(eng.input, .Space)
+    assert input_key_pressed(eng.input, .Space)
+    assert !input_key_released(eng.input, .Space)
+
+    // Frame 2: Space held (down, not pressed).
+    let r2 = engine_step(mut eng, 0.016)
+    assert r2.frame_index == 2
+    assert input_key_down(eng.input, .Space)
+    assert !input_key_pressed(eng.input, .Space)
+    assert !input_key_released(eng.input, .Space)
+
+    // Frame 3: Space released (true -> false).
+    input_inject_event(mut eng.input, .KeyUp(.Space))
+    let r3 = engine_step(mut eng, 0.016)
+    assert r3.frame_index == 3
+    assert !input_key_down(eng.input, .Space)
+    assert !input_key_pressed(eng.input, .Space)
+    assert input_key_released(eng.input, .Space)
+}
