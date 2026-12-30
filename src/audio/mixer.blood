@@ -1,0 +1,401 @@
+// Bone Audio — Spatial Mixer, Sources, Listener & Recording Sink (FR-AUD-001..006)
+// Built on WP-0 contracts: Vec3 (src/core/types.blood), AssetId & AudioClipData (src/core/resources.blood).
+
+pub const AUDIO_DEFAULT_SAMPLE_RATE: u32 = 48000
+pub const AUDIO_DEFAULT_MIN_DISTANCE: f32 = 1.0
+pub const AUDIO_DEFAULT_MAX_DISTANCE: f32 = 50.0
+pub const AUDIO_EPSILON: f32 = 0.000001
+
+/// Spatialization mode for an AudioSource (FR-AUD-002).
+@derive(Copy, Eq)
+pub enum SpatialMode {
+    TwoD
+    ThreeD
+}
+
+/// Playback lifecycle state for an AudioSource (FR-AUD-001).
+@derive(Copy, Eq)
+pub enum PlaybackState {
+    Stopped
+    Playing
+    Paused
+}
+
+/// Left/right linear gain pair produced by spatial panning and mixing.
+@derive(Copy, Eq)
+pub struct StereoGain {
+    pub left: f32
+    pub right: f32
+}
+
+pub fn stereo_gain(left: f32, right: f32) -> StereoGain {
+    StereoGain { left: left, right: right }
+}
+
+pub fn stereo_gain_zero() -> StereoGain {
+    StereoGain { left: 0.0, right: 0.0 }
+}
+
+/// AudioListener component defining position and orientation for 3D spatialization (FR-AUD-004).
+@derive(Copy, Eq)
+pub struct AudioListener {
+    pub position: Vec3
+    pub forward: Vec3
+    pub up: Vec3
+}
+
+pub fn audio_listener_default() -> AudioListener {
+    AudioListener {
+        position: vec3_zero()
+        forward: vec3(0.0, 0.0, -1.0)
+        up: vec3(0.0, 1.0, 0.0)
+    }
+}
+
+pub fn audio_listener_at(position: Vec3, forward: Vec3, up: Vec3) -> AudioListener {
+    AudioListener {
+        position: position
+        forward: forward
+        up: up
+    }
+}
+
+/// AudioSource component supporting 2D and 3D playback (FR-AUD-002, FR-AUD-003).
+@derive(Copy, Eq)
+pub struct AudioSource {
+    pub clip_id: AssetId
+    pub position: Vec3
+    pub spatial_mode: SpatialMode
+    pub state: PlaybackState
+    pub play_on_awake: bool
+    pub looping: bool
+    pub volume: f32
+    pub min_distance: f32
+    pub max_distance: f32
+    pub playhead_frame: u64
+}
+
+pub fn audio_source_2d(clip_id: AssetId, volume: f32, looping: bool, play_on_awake: bool) -> AudioSource {
+    AudioSource {
+        clip_id: clip_id
+        position: vec3_zero()
+        spatial_mode: .TwoD
+        state: .Stopped
+        play_on_awake: play_on_awake
+        looping: looping
+        volume: audio_clamp_non_negative(volume)
+        min_distance: AUDIO_DEFAULT_MIN_DISTANCE
+        max_distance: AUDIO_DEFAULT_MAX_DISTANCE
+        playhead_frame: 0
+    }
+}
+
+pub fn audio_source_3d(
+    clip_id: AssetId,
+    position: Vec3,
+    volume: f32,
+    min_distance: f32,
+    max_distance: f32,
+    looping: bool,
+    play_on_awake: bool
+) -> AudioSource {
+    let safe_min = if (min_distance < 0.0) { 0.0 } else { min_distance }
+    let safe_max = if (max_distance < safe_min) { safe_min } else { max_distance }
+    AudioSource {
+        clip_id: clip_id
+        position: position
+        spatial_mode: .ThreeD
+        state: .Stopped
+        play_on_awake: play_on_awake
+        looping: looping
+        volume: audio_clamp_non_negative(volume)
+        min_distance: safe_min
+        max_distance: safe_max
+        playhead_frame: 0
+    }
+}
+
+pub fn audio_source_awake(mut source: AudioSource) {
+    if (source.play_on_awake && source.state == .Stopped) {
+        source.state = .Playing
+        source.playhead_frame = 0
+    }
+}
+
+pub fn audio_source_play(mut source: AudioSource) {
+    if (source.state == .Stopped) {
+        source.playhead_frame = 0
+    }
+    source.state = .Playing
+}
+
+pub fn audio_source_pause(mut source: AudioSource) {
+    if (source.state == .Playing) {
+        source.state = .Paused
+    }
+}
+
+pub fn audio_source_stop(mut source: AudioSource) {
+    source.state = .Stopped
+    source.playhead_frame = 0
+}
+
+pub fn audio_source_set_volume(mut source: AudioSource, volume: f32) {
+    source.volume = audio_clamp_non_negative(volume)
+}
+
+pub fn audio_source_set_position(mut source: AudioSource, position: Vec3) {
+    source.position = position
+}
+
+/// Clamps a value to [0.0, +inf) without rejecting intentional boost above 1.0 before mixing.
+pub fn audio_clamp_non_negative(v: f32) -> f32 {
+    if (v < 0.0) { 0.0 } else { v }
+}
+
+/// Clamps an output PCM sample to [-1.0, 1.0] (FR-AUD-005).
+pub fn audio_clamp_sample(sample: f32) -> f32 {
+    if (sample < -1.0) {
+        -1.0
+    } else if (sample > 1.0) {
+        1.0
+    } else {
+        sample
+    }
+}
+
+/// Clamps a pan value to [-1.0, 1.0].
+pub fn audio_clamp_pan(pan: f32) -> f32 {
+    if (pan < -1.0) {
+        -1.0
+    } else if (pan > 1.0) {
+        1.0
+    } else {
+        pan
+    }
+}
+
+/// Clamps every sample in an output buffer to [-1.0, 1.0].
+pub fn audio_clamp_buffer(mut buffer: Vec<f32>) {
+    let n = buffer.len()
+    for i in 0..n {
+        buffer[i] = audio_clamp_sample(buffer[i])
+    }
+}
+
+/// Deterministic square root for f32 (Newton-Raphson) to avoid platform libm variance.
+pub fn audio_sqrt_f32(x: f32) -> f32 {
+    if (x <= 0.0) {
+        return 0.0
+    }
+    let guess = if (x >= 1.0) { x } else { 1.0 }
+    for i in 0..16 {
+        let next = 0.5 * (guess + x / guess)
+        guess = next
+    }
+    guess
+}
+
+/// Linear distance attenuation in [0.0, 1.0]; monotonically non-increasing with distance (FR-AUD-003).
+pub fn audio_distance_attenuation(distance: f32, min_distance: f32, max_distance: f32) -> f32 {
+    if (distance <= min_distance) {
+        return 1.0
+    }
+    if (distance >= max_distance) {
+        return 0.0
+    }
+    let span = max_distance - min_distance
+    if (span <= AUDIO_EPSILON) {
+        return 0.0
+    }
+    let t = (distance - min_distance) / span
+    if (t < 0.0) {
+        1.0
+    } else if (t > 1.0) {
+        0.0
+    } else {
+        1.0 - t
+    }
+}
+
+/// Computes stereo pan in [-1.0, 1.0] relative to listener orientation (-1 left, +1 right).
+pub fn audio_stereo_pan(listener: AudioListener, source_position: Vec3) -> f32 {
+    let right = vec3_cross(listener.forward, listener.up)
+    let right_len_sq = vec3_len_sq(right)
+    if (right_len_sq <= AUDIO_EPSILON) {
+        return 0.0
+    }
+    let to_source = vec3_sub(source_position, listener.position)
+    let to_len_sq = vec3_len_sq(to_source)
+    if (to_len_sq <= AUDIO_EPSILON) {
+        return 0.0
+    }
+    let right_len = audio_sqrt_f32(right_len_sq)
+    let to_len = audio_sqrt_f32(to_len_sq)
+    let dot = vec3_dot(to_source, right)
+    audio_clamp_pan(dot / (to_len * right_len))
+}
+
+/// Converts a stereo pan value in [-1.0, 1.0] into symmetric left/right gains (1.0/1.0 at center).
+pub fn audio_pan_gains(pan: f32) -> StereoGain {
+    let p = audio_clamp_pan(pan)
+    let left = if (p <= 0.0) { 1.0 } else { 1.0 - p }
+    let right = if (p >= 0.0) { 1.0 } else { 1.0 + p }
+    StereoGain { left: left, right: right }
+}
+
+/// Audio mixer holding master volume, mute flag, listener state, and output sample rate (FR-AUD-005).
+@derive(Copy, Eq)
+pub struct AudioMixer {
+    pub master_volume: f32
+    pub muted: bool
+    pub sample_rate: u32
+    pub listener: AudioListener
+}
+
+pub fn audio_mixer_new(sample_rate: u32) -> AudioMixer {
+    let sr = if (sample_rate == 0) { AUDIO_DEFAULT_SAMPLE_RATE } else { sample_rate }
+    AudioMixer {
+        master_volume: 1.0
+        muted: false
+        sample_rate: sr
+        listener: audio_listener_default()
+    }
+}
+
+pub fn audio_mixer_set_master_volume(mut mixer: AudioMixer, volume: f32) {
+    mixer.master_volume = audio_clamp_non_negative(volume)
+}
+
+pub fn audio_mixer_set_muted(mut mixer: AudioMixer, muted: bool) {
+    mixer.muted = muted
+}
+
+pub fn audio_mixer_set_listener(mut mixer: AudioMixer, listener: AudioListener) {
+    mixer.listener = listener
+}
+
+pub fn audio_mixer_effective_master(mixer: AudioMixer) -> f32 {
+    if (mixer.muted) { 0.0 } else { mixer.master_volume }
+}
+
+/// Computes the final stereo gain for a source under the mixer's master volume, mute, and listener.
+pub fn audio_compute_source_gains(mixer: AudioMixer, source: AudioSource) -> StereoGain {
+    if (source.state != .Playing) {
+        return stereo_gain_zero()
+    }
+    let master = audio_mixer_effective_master(mixer)
+    if (master <= 0.0 || source.volume <= 0.0) {
+        return stereo_gain_zero()
+    }
+    let base = master * source.volume
+    match source.spatial_mode {
+        .TwoD => StereoGain { left: base, right: base }
+        .ThreeD => {
+            let delta = vec3_sub(source.position, mixer.listener.position)
+            let dist = audio_sqrt_f32(vec3_len_sq(delta))
+            let att = audio_distance_attenuation(dist, source.min_distance, source.max_distance)
+            let pan = audio_stereo_pan(mixer.listener, source.position)
+            let pg = audio_pan_gains(pan)
+            StereoGain {
+                left: base * att * pg.left
+                right: base * att * pg.right
+            }
+        }
+    }
+}
+
+/// Mixes a single source's clip frames into an interleaved stereo f32 buffer and advances playhead.
+pub fn audio_mix_source_into(
+    mixer: AudioMixer,
+    mut source: AudioSource,
+    clip: AudioClipData,
+    mut out_stereo: Vec<f32>,
+    frames: u64
+) {
+    if (source.state != .Playing || clip.channels == 0 || frames == 0) {
+        return
+    }
+    let ch = clip.channels.to_u64()
+    let total_frames = clip.samples.len() / ch
+    if (total_frames == 0) {
+        if (!source.looping) {
+            source.state = .Stopped
+            source.playhead_frame = 0
+        }
+        return
+    }
+    let gains = audio_compute_source_gains(mixer, source)
+    for i in 0..frames {
+        if (source.playhead_frame >= total_frames) {
+            if (source.looping) {
+                source.playhead_frame = 0
+            } else {
+                source.state = .Stopped
+                source.playhead_frame = 0
+                break
+            }
+        }
+        let base_idx = source.playhead_frame * ch
+        let sample_l = clip.samples[base_idx]
+        let sample_r = if (ch >= 2) { clip.samples[base_idx + 1] } else { sample_l }
+        let out_idx = i * 2
+        if (out_idx + 1 < out_stereo.len()) {
+            out_stereo[out_idx] = audio_clamp_sample(out_stereo[out_idx] + sample_l * gains.left)
+            out_stereo[out_idx + 1] = audio_clamp_sample(out_stereo[out_idx + 1] + sample_r * gains.right)
+        }
+        source.playhead_frame += 1
+    }
+}
+
+/// Hardware-free recording audio output sink for deterministic tests (FR-AUD-006).
+pub struct RecordingAudioOutput {
+    pub sample_rate: u32
+    pub channels: u16
+    pub submitted_buffers: u64
+    pub samples: Vec<f32>
+}
+
+pub fn recording_audio_output_new(sample_rate: u32, channels: u16) -> RecordingAudioOutput {
+    let sr = if (sample_rate == 0) { AUDIO_DEFAULT_SAMPLE_RATE } else { sample_rate }
+    let ch = if (channels == 0) { 2 } else { channels }
+    RecordingAudioOutput {
+        sample_rate: sr
+        channels: ch
+        submitted_buffers: 0
+        samples: []
+    }
+}
+
+pub fn recording_audio_output_write(mut sink: RecordingAudioOutput, buffer: Vec<f32>) {
+    let n = buffer.len()
+    for i in 0..n {
+        sink.samples.push(audio_clamp_sample(buffer[i]))
+    }
+    sink.submitted_buffers += 1
+}
+
+pub fn recording_audio_output_clear(mut sink: RecordingAudioOutput) {
+    sink.samples = []
+    sink.submitted_buffers = 0
+}
+
+pub fn recording_audio_output_frame_count(sink: RecordingAudioOutput) -> u64 {
+    if (sink.channels == 0) {
+        return 0
+    }
+    sink.samples.len() / sink.channels.to_u64()
+}
+
+pub fn recording_audio_output_peak(sink: RecordingAudioOutput) -> f32 {
+    let peak: f32 = 0.0
+    let n = sink.samples.len()
+    for i in 0..n {
+        let s = sink.samples[i]
+        let a = if (s < 0.0) { -s } else { s }
+        if (a > peak) {
+            peak = a
+        }
+    }
+    peak
+}
