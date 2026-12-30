@@ -1,0 +1,373 @@
+// Bone Input System — Double-Buffered Input State (FR-INP-001..005)
+// Reuses KeyCode, MouseButton, and InputEvent contracts from src/core/services.blood.
+
+pub const KEY_CODE_COUNT: u64 = 14
+pub const MOUSE_BUTTON_COUNT: u64 = 3
+pub const MAX_GAMEPADS: u64 = 4
+pub const MAX_GAMEPAD_BUTTONS: u64 = 32
+pub const MAX_GAMEPAD_AXES: u64 = 8
+pub const DEFAULT_GAMEPAD_DEADZONE: f32 = 0.15
+
+/// Maps a normalized KeyCode to its dense state table index.
+pub fn key_code_index(key: KeyCode) -> u64 {
+    match key {
+        .Unknown => 0
+        .Escape => 1
+        .Space => 2
+        .Enter => 3
+        .Up => 4
+        .Down => 5
+        .Left => 6
+        .Right => 7
+        .W => 8
+        .A => 9
+        .S => 10
+        .D => 11
+        .Q => 12
+        .E => 13
+    }
+}
+
+/// Maps a MouseButton to its dense state table index.
+pub fn mouse_button_index(btn: MouseButton) -> u64 {
+    match btn {
+        .Left => 0
+        .Right => 1
+        .Middle => 2
+    }
+}
+
+fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if (v < lo) {
+        lo
+    } else if (v > hi) {
+        hi
+    } else {
+        v
+    }
+}
+
+fn abs_f32(v: f32) -> f32 {
+    if (v < 0.0) {
+        -v
+    } else {
+        v
+    }
+}
+
+/// Applies radial-free per-axis deadzone clamping and rescales active values to [-1.0, 1.0].
+pub fn apply_axis_deadzone(raw: f32, deadzone: f32) -> f32 {
+    let clamped = clamp_f32(raw, -1.0, 1.0)
+    let dz = clamp_f32(deadzone, 0.0, 0.99)
+    let mag = abs_f32(clamped)
+    if (mag <= dz) {
+        return 0.0
+    }
+    let normalized = (mag - dz) / (1.0 - dz)
+    if (clamped < 0.0) {
+        -normalized
+    } else {
+        normalized
+    }
+}
+
+fn gamepad_button_slot(pad: u8, button: u8) -> Option<u64> {
+    let p = pad.to_u64()
+    let b = button.to_u64()
+    if (p >= MAX_GAMEPADS || b >= MAX_GAMEPAD_BUTTONS) {
+        return .None
+    }
+    .Some(p * MAX_GAMEPAD_BUTTONS + b)
+}
+
+fn gamepad_axis_slot(pad: u8, axis: u8) -> Option<u64> {
+    let p = pad.to_u64()
+    let a = axis.to_u64()
+    if (p >= MAX_GAMEPADS || a >= MAX_GAMEPAD_AXES) {
+        return .None
+    }
+    .Some(p * MAX_GAMEPAD_AXES + a)
+}
+
+/// Double-buffered input state storing previous, current, and pending frame snapshots.
+/// Events are written into pending buffers via `input_inject_event`, and latched into
+/// current/previous buffers when `input_begin_frame` runs at the start of each frame.
+pub struct InputState {
+    pub prev_keys: Vec<bool>
+    pub curr_keys: Vec<bool>
+    pub pending_keys: Vec<bool>
+
+    pub prev_mouse_buttons: Vec<bool>
+    pub curr_mouse_buttons: Vec<bool>
+    pub pending_mouse_buttons: Vec<bool>
+
+    pub prev_mouse_x: f32
+    pub prev_mouse_y: f32
+    pub mouse_x: f32
+    pub mouse_y: f32
+    pub pending_mouse_x: f32
+    pub pending_mouse_y: f32
+    pub mouse_delta_x: f32
+    pub mouse_delta_y: f32
+
+    pub scroll_x: f32
+    pub scroll_y: f32
+    pub pending_scroll_x: f32
+    pub pending_scroll_y: f32
+
+    pub prev_pad_buttons: Vec<bool>
+    pub curr_pad_buttons: Vec<bool>
+    pub pending_pad_buttons: Vec<bool>
+
+    pub curr_pad_axes: Vec<f32>
+    pub pending_pad_axes: Vec<f32>
+    pub gamepad_deadzone: f32
+
+    pub frame_index: u64
+}
+
+pub fn input_state_new() -> InputState {
+    let pad_btn_len = MAX_GAMEPADS * MAX_GAMEPAD_BUTTONS
+    let pad_axis_len = MAX_GAMEPADS * MAX_GAMEPAD_AXES
+    InputState {
+        prev_keys: Vec.filled(KEY_CODE_COUNT, false)
+        curr_keys: Vec.filled(KEY_CODE_COUNT, false)
+        pending_keys: Vec.filled(KEY_CODE_COUNT, false)
+
+        prev_mouse_buttons: Vec.filled(MOUSE_BUTTON_COUNT, false)
+        curr_mouse_buttons: Vec.filled(MOUSE_BUTTON_COUNT, false)
+        pending_mouse_buttons: Vec.filled(MOUSE_BUTTON_COUNT, false)
+
+        prev_mouse_x: 0.0
+        prev_mouse_y: 0.0
+        mouse_x: 0.0
+        mouse_y: 0.0
+        pending_mouse_x: 0.0
+        pending_mouse_y: 0.0
+        mouse_delta_x: 0.0
+        mouse_delta_y: 0.0
+
+        scroll_x: 0.0
+        scroll_y: 0.0
+        pending_scroll_x: 0.0
+        pending_scroll_y: 0.0
+
+        prev_pad_buttons: Vec.filled(pad_btn_len, false)
+        curr_pad_buttons: Vec.filled(pad_btn_len, false)
+        pending_pad_buttons: Vec.filled(pad_btn_len, false)
+
+        curr_pad_axes: Vec.filled(pad_axis_len, 0.0)
+        pending_pad_axes: Vec.filled(pad_axis_len, 0.0)
+        gamepad_deadzone: DEFAULT_GAMEPAD_DEADZONE
+
+        frame_index: 0
+    }
+}
+
+/// Configures the symmetric gamepad analog axis deadzone in [0.0, 0.99].
+pub fn input_set_deadzone(mut state: InputState, deadzone: f32) {
+    state.gamepad_deadzone = clamp_f32(deadzone, 0.0, 0.99)
+}
+
+/// Injects a platform or synthetic InputEvent into the pending frame buffer (FR-INP-005).
+pub fn input_inject_event(mut state: InputState, event: InputEvent) {
+    match event {
+        .KeyDown(key) => {
+            let idx = key_code_index(key)
+            state.pending_keys[idx] = true
+        }
+        .KeyUp(key) => {
+            let idx = key_code_index(key)
+            state.pending_keys[idx] = false
+        }
+        .MouseMove(x, y) => {
+            state.pending_mouse_x = x
+            state.pending_mouse_y = y
+        }
+        .MouseButtonDown(btn) => {
+            let idx = mouse_button_index(btn)
+            state.pending_mouse_buttons[idx] = true
+        }
+        .MouseButtonUp(btn) => {
+            let idx = mouse_button_index(btn)
+            state.pending_mouse_buttons[idx] = false
+        }
+        .MouseScroll(dx, dy) => {
+            state.pending_scroll_x += dx
+            state.pending_scroll_y += dy
+        }
+        .GamepadButton(pad, button, pressed) => {
+            match gamepad_button_slot(pad, button) {
+                .Some(idx) => {
+                    state.pending_pad_buttons[idx] = pressed
+                }
+                .None => {}
+            }
+        }
+        .GamepadAxis(pad, axis, value) => {
+            match gamepad_axis_slot(pad, axis) {
+                .Some(idx) => {
+                    state.pending_pad_axes[idx] = clamp_f32(value, -1.0, 1.0)
+                }
+                .None => {}
+            }
+        }
+    }
+}
+
+/// Advances the double buffer: promotes current -> previous and pending -> current,
+/// computes mouse delta, latches accumulated scroll, and resets pending scroll.
+pub fn input_begin_frame(mut state: InputState) {
+    for i in 0..KEY_CODE_COUNT {
+        state.prev_keys[i] = state.curr_keys[i]
+        state.curr_keys[i] = state.pending_keys[i]
+    }
+
+    for i in 0..MOUSE_BUTTON_COUNT {
+        state.prev_mouse_buttons[i] = state.curr_mouse_buttons[i]
+        state.curr_mouse_buttons[i] = state.pending_mouse_buttons[i]
+    }
+
+    state.prev_mouse_x = state.mouse_x
+    state.prev_mouse_y = state.mouse_y
+    state.mouse_x = state.pending_mouse_x
+    state.mouse_y = state.pending_mouse_y
+    state.mouse_delta_x = state.mouse_x - state.prev_mouse_x
+    state.mouse_delta_y = state.mouse_y - state.prev_mouse_y
+
+    state.scroll_x = state.pending_scroll_x
+    state.scroll_y = state.pending_scroll_y
+    state.pending_scroll_x = 0.0
+    state.pending_scroll_y = 0.0
+
+    let pad_btn_len = MAX_GAMEPADS * MAX_GAMEPAD_BUTTONS
+    for i in 0..pad_btn_len {
+        state.prev_pad_buttons[i] = state.curr_pad_buttons[i]
+        state.curr_pad_buttons[i] = state.pending_pad_buttons[i]
+    }
+
+    let pad_axis_len = MAX_GAMEPADS * MAX_GAMEPAD_AXES
+    for i in 0..pad_axis_len {
+        state.curr_pad_axes[i] = state.pending_pad_axes[i]
+    }
+
+    state.frame_index += 1
+}
+
+/// Clears all buffered key, mouse, and gamepad inputs and resets deltas/scroll.
+pub fn input_clear(mut state: InputState) {
+    for i in 0..KEY_CODE_COUNT {
+        state.prev_keys[i] = false
+        state.curr_keys[i] = false
+        state.pending_keys[i] = false
+    }
+    for i in 0..MOUSE_BUTTON_COUNT {
+        state.prev_mouse_buttons[i] = false
+        state.curr_mouse_buttons[i] = false
+        state.pending_mouse_buttons[i] = false
+    }
+    state.prev_mouse_x = 0.0
+    state.prev_mouse_y = 0.0
+    state.mouse_x = 0.0
+    state.mouse_y = 0.0
+    state.pending_mouse_x = 0.0
+    state.pending_mouse_y = 0.0
+    state.mouse_delta_x = 0.0
+    state.mouse_delta_y = 0.0
+    state.scroll_x = 0.0
+    state.scroll_y = 0.0
+    state.pending_scroll_x = 0.0
+    state.pending_scroll_y = 0.0
+    let pad_btn_len = MAX_GAMEPADS * MAX_GAMEPAD_BUTTONS
+    for i in 0..pad_btn_len {
+        state.prev_pad_buttons[i] = false
+        state.curr_pad_buttons[i] = false
+        state.pending_pad_buttons[i] = false
+    }
+    let pad_axis_len = MAX_GAMEPADS * MAX_GAMEPAD_AXES
+    for i in 0..pad_axis_len {
+        state.curr_pad_axes[i] = 0.0
+        state.pending_pad_axes[i] = 0.0
+    }
+}
+
+// --- Keyboard queries (FR-INP-001) ---
+
+pub fn input_key_down(state: InputState, key: KeyCode) -> bool {
+    state.curr_keys[key_code_index(key)]
+}
+
+pub fn input_key_pressed(state: InputState, key: KeyCode) -> bool {
+    let idx = key_code_index(key)
+    state.curr_keys[idx] && !state.prev_keys[idx]
+}
+
+pub fn input_key_released(state: InputState, key: KeyCode) -> bool {
+    let idx = key_code_index(key)
+    !state.curr_keys[idx] && state.prev_keys[idx]
+}
+
+// --- Mouse queries (FR-INP-002) ---
+
+pub fn input_mouse_button_down(state: InputState, btn: MouseButton) -> bool {
+    state.curr_mouse_buttons[mouse_button_index(btn)]
+}
+
+pub fn input_mouse_button_pressed(state: InputState, btn: MouseButton) -> bool {
+    let idx = mouse_button_index(btn)
+    state.curr_mouse_buttons[idx] && !state.prev_mouse_buttons[idx]
+}
+
+pub fn input_mouse_button_released(state: InputState, btn: MouseButton) -> bool {
+    let idx = mouse_button_index(btn)
+    !state.curr_mouse_buttons[idx] && state.prev_mouse_buttons[idx]
+}
+
+pub fn input_mouse_position(state: InputState) -> Vec2 {
+    vec2(state.mouse_x, state.mouse_y)
+}
+
+pub fn input_mouse_delta(state: InputState) -> Vec2 {
+    vec2(state.mouse_delta_x, state.mouse_delta_y)
+}
+
+pub fn input_mouse_scroll(state: InputState) -> Vec2 {
+    vec2(state.scroll_x, state.scroll_y)
+}
+
+// --- Gamepad queries (FR-INP-003) ---
+
+pub fn input_gamepad_button_down(state: InputState, pad: u8, button: u8) -> bool {
+    match gamepad_button_slot(pad, button) {
+        .Some(idx) => state.curr_pad_buttons[idx]
+        .None => false
+    }
+}
+
+pub fn input_gamepad_button_pressed(state: InputState, pad: u8, button: u8) -> bool {
+    match gamepad_button_slot(pad, button) {
+        .Some(idx) => state.curr_pad_buttons[idx] && !state.prev_pad_buttons[idx]
+        .None => false
+    }
+}
+
+pub fn input_gamepad_button_released(state: InputState, pad: u8, button: u8) -> bool {
+    match gamepad_button_slot(pad, button) {
+        .Some(idx) => !state.curr_pad_buttons[idx] && state.prev_pad_buttons[idx]
+        .None => false
+    }
+}
+
+pub fn input_gamepad_axis_raw(state: InputState, pad: u8, axis: u8) -> f32 {
+    match gamepad_axis_slot(pad, axis) {
+        .Some(idx) => state.curr_pad_axes[idx]
+        .None => 0.0
+    }
+}
+
+pub fn input_gamepad_axis(state: InputState, pad: u8, axis: u8) -> f32 {
+    match gamepad_axis_slot(pad, axis) {
+        .Some(idx) => apply_axis_deadzone(state.curr_pad_axes[idx], state.gamepad_deadzone)
+        .None => 0.0
+    }
+}

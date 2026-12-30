@@ -1,0 +1,158 @@
+// Bone WP-5 Unit Tests — Double-Buffered Input System (FR-INP-001..005)
+
+fn approx_eq(a: f32, b: f32, eps: f32) -> bool {
+    let diff = a - b
+    if (diff < 0.0) {
+        (-diff) <= eps
+    } else {
+        diff <= eps
+    }
+}
+
+test "keyboard press hold release transitions" {
+    let s = input_state_new()
+    assert !input_key_down(s, .Space)
+    assert !input_key_pressed(s, .Space)
+    assert !input_key_released(s, .Space)
+
+    // Inject KeyDown before frame 1: visible only after begin_frame.
+    input_inject_event(mut s, .KeyDown(.Space))
+    assert !input_key_down(s, .Space)
+
+    // Frame 1: pressed edge fires.
+    input_begin_frame(mut s)
+    assert s.frame_index == 1
+    assert input_key_down(s, .Space)
+    assert input_key_pressed(s, .Space)
+    assert !input_key_released(s, .Space)
+
+    // Frame 2: held without new events -> down only, no edges.
+    input_begin_frame(mut s)
+    assert s.frame_index == 2
+    assert input_key_down(s, .Space)
+    assert !input_key_pressed(s, .Space)
+    assert !input_key_released(s, .Space)
+
+    // Frame 3: KeyUp -> released edge fires.
+    input_inject_event(mut s, .KeyUp(.Space))
+    input_begin_frame(mut s)
+    assert s.frame_index == 3
+    assert !input_key_down(s, .Space)
+    assert !input_key_pressed(s, .Space)
+    assert input_key_released(s, .Space)
+
+    // Frame 4: idle -> all false.
+    input_begin_frame(mut s)
+    assert !input_key_down(s, .Space)
+    assert !input_key_pressed(s, .Space)
+    assert !input_key_released(s, .Space)
+}
+
+test "mouse movement delta scroll accumulation and buttons" {
+    let s = input_state_new()
+
+    input_inject_event(mut s, .MouseMove(100.0, 50.0))
+    input_inject_event(mut s, .MouseScroll(1.0, 2.0))
+    input_inject_event(mut s, .MouseScroll(-0.5, 3.0))
+    input_inject_event(mut s, .MouseButtonDown(.Left))
+    input_begin_frame(mut s)
+
+    let pos1 = input_mouse_position(s)
+    let delta1 = input_mouse_delta(s)
+    let scroll1 = input_mouse_scroll(s)
+    assert approx_eq(pos1.x, 100.0, 0.001)
+    assert approx_eq(pos1.y, 50.0, 0.001)
+    assert approx_eq(delta1.x, 100.0, 0.001)
+    assert approx_eq(delta1.y, 50.0, 0.001)
+    assert approx_eq(scroll1.x, 0.5, 0.001)
+    assert approx_eq(scroll1.y, 5.0, 0.001)
+    assert input_mouse_button_down(s, .Left)
+    assert input_mouse_button_pressed(s, .Left)
+
+    // Next frame with another move and no scroll: delta updates, scroll clears.
+    input_inject_event(mut s, .MouseMove(125.0, 40.0))
+    input_inject_event(mut s, .MouseButtonUp(.Left))
+    input_begin_frame(mut s)
+
+    let pos2 = input_mouse_position(s)
+    let delta2 = input_mouse_delta(s)
+    let scroll2 = input_mouse_scroll(s)
+    assert approx_eq(pos2.x, 125.0, 0.001)
+    assert approx_eq(pos2.y, 40.0, 0.001)
+    assert approx_eq(delta2.x, 25.0, 0.001)
+    assert approx_eq(delta2.y, -10.0, 0.001)
+    assert approx_eq(scroll2.x, 0.0, 0.001)
+    assert approx_eq(scroll2.y, 0.0, 0.001)
+    assert !input_mouse_button_down(s, .Left)
+    assert input_mouse_button_released(s, .Left)
+
+    // Idle frame zeroes delta.
+    input_begin_frame(mut s)
+    let delta3 = input_mouse_delta(s)
+    assert approx_eq(delta3.x, 0.0, 0.001)
+    assert approx_eq(delta3.y, 0.0, 0.001)
+}
+
+test "gamepad deadzone clamping and normalization" {
+    let s = input_state_new()
+    input_set_deadzone(mut s, 0.2)
+
+    input_inject_event(mut s, .GamepadAxis(0, 0, 0.15))
+    input_inject_event(mut s, .GamepadAxis(0, 1, 0.6))
+    input_inject_event(mut s, .GamepadAxis(0, 2, -1.5))
+    input_inject_event(mut s, .GamepadAxis(0, 3, 2.0))
+    input_inject_event(mut s, .GamepadButton(0, 1, true))
+    input_begin_frame(mut s)
+
+    // Inside deadzone -> 0.0, raw preserved.
+    assert approx_eq(input_gamepad_axis_raw(s, 0, 0), 0.15, 0.001)
+    assert approx_eq(input_gamepad_axis(s, 0, 0), 0.0, 0.001)
+
+    // (0.6 - 0.2) / (1.0 - 0.2) = 0.5
+    assert approx_eq(input_gamepad_axis(s, 0, 1), 0.5, 0.001)
+
+    // Out-of-range raw values clamp to [-1.0, 1.0].
+    assert approx_eq(input_gamepad_axis(s, 0, 2), -1.0, 0.001)
+    assert approx_eq(input_gamepad_axis(s, 0, 3), 1.0, 0.001)
+
+    // Gamepad button edge detection and out-of-bounds safety.
+    assert input_gamepad_button_down(s, 0, 1)
+    assert input_gamepad_button_pressed(s, 0, 1)
+    assert !input_gamepad_button_down(s, 9, 1)
+    assert approx_eq(input_gamepad_axis(s, 9, 0), 0.0, 0.001)
+}
+
+test "multi-frame edge invariants and clear" {
+    let s = input_state_new()
+
+    // Inject KeyDown and KeyUp in same frame before begin_frame -> final state is up.
+    input_inject_event(mut s, .KeyDown(.W))
+    input_inject_event(mut s, .KeyUp(.W))
+    input_inject_event(mut s, .KeyDown(.D))
+    input_begin_frame(mut s)
+
+    assert !input_key_down(s, .W)
+    assert !input_key_pressed(s, .W)
+    assert input_key_down(s, .D)
+    assert input_key_pressed(s, .D)
+
+    // Press and release edges are mutually exclusive every frame.
+    let p_d = input_key_pressed(s, .D)
+    let r_d = input_key_released(s, .D)
+    assert !(p_d && r_d)
+
+    // Multiple keys independent.
+    input_inject_event(mut s, .KeyDown(.A))
+    input_begin_frame(mut s)
+    assert input_key_down(s, .D)
+    assert !input_key_pressed(s, .D)
+    assert input_key_down(s, .A)
+    assert input_key_pressed(s, .A)
+
+    // Clear resets all state cleanly.
+    input_clear(mut s)
+    assert !input_key_down(s, .D)
+    assert !input_key_down(s, .A)
+    assert !input_key_pressed(s, .A)
+    assert !input_key_released(s, .A)
+}
