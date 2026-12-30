@@ -1,0 +1,170 @@
+// Bone WP-19 Unit Tests — Software 3D Mesh Rasterizer
+
+fn sw3d_test_approx_eq(a: f32, b: f32, eps: f32) -> bool {
+    let diff = a - b
+    diff > -eps && diff < eps
+}
+
+fn sw3d_test_dir_light() -> LightDesc {
+    LightDesc {
+        kind: .Directional
+        color_r: 1.0
+        color_g: 1.0
+        color_b: 1.0
+        intensity: 1.0
+        range: 0.0
+        inner_cone_cos: 1.0
+        outer_cone_cos: 0.5
+    }
+}
+
+fn sw3d_test_make_quad_mesh(z: f32, half: f32) -> MeshData {
+    let mesh = mesh_data_empty()
+    mesh.vertices.push(Vertex3D { px: -half, py: -half, pz: z, nx: 0.0, ny: 0.0, nz: 1.0, u: 0.0, v: 0.0 })
+    mesh.vertices.push(Vertex3D { px: half, py: -half, pz: z, nx: 0.0, ny: 0.0, nz: 1.0, u: 1.0, v: 0.0 })
+    mesh.vertices.push(Vertex3D { px: half, py: half, pz: z, nx: 0.0, ny: 0.0, nz: 1.0, u: 1.0, v: 1.0 })
+    mesh.vertices.push(Vertex3D { px: -half, py: half, pz: z, nx: 0.0, ny: 0.0, nz: 1.0, u: 0.0, v: 1.0 })
+    mesh.indices.push(0)
+    mesh.indices.push(1)
+    mesh.indices.push(2)
+    mesh.indices.push(0)
+    mesh.indices.push(2)
+    mesh.indices.push(3)
+    mesh
+}
+
+test "sw3d matrix identity translation and ortho projection" {
+    let id = sw3d_mat4_identity()
+    let p = vec3(1.5, -2.0, 3.25)
+    let tp = sw3d_mat4_transform_point(id, p)
+    assert sw3d_test_approx_eq(tp.x, 1.5, 0.001)
+    assert sw3d_test_approx_eq(tp.y, -2.0, 0.001)
+    assert sw3d_test_approx_eq(tp.z, 3.25, 0.001)
+    assert sw3d_test_approx_eq(tp.w, 1.0, 0.001)
+
+    let tr = sw3d_mat4_translation(4.0, 5.0, -6.0)
+    let prod = sw3d_mat4_mul(tr, id)
+    let moved = sw3d_mat4_transform_point(prod, vec3(1.0, 2.0, 3.0))
+    assert sw3d_test_approx_eq(moved.x, 5.0, 0.001)
+    assert sw3d_test_approx_eq(moved.y, 7.0, 0.001)
+    assert sw3d_test_approx_eq(moved.z, -3.0, 0.001)
+    assert sw3d_test_approx_eq(moved.w, 1.0, 0.001)
+
+    let ortho = sw3d_mat4_ortho(-2.0, 2.0, -2.0, 2.0, 1.0, 11.0)
+    let near_pt = sw3d_mat4_transform_point(ortho, vec3(2.0, -2.0, -1.0))
+    let far_pt = sw3d_mat4_transform_point(ortho, vec3(-2.0, 2.0, -11.0))
+    assert sw3d_test_approx_eq(near_pt.x, 1.0, 0.001)
+    assert sw3d_test_approx_eq(near_pt.y, -1.0, 0.001)
+    assert sw3d_test_approx_eq(near_pt.z, 0.0, 0.001)
+    assert sw3d_test_approx_eq(far_pt.x, -1.0, 0.001)
+    assert sw3d_test_approx_eq(far_pt.y, 1.0, 0.001)
+    assert sw3d_test_approx_eq(far_pt.z, 1.0, 0.001)
+}
+
+test "sw3d perspective projection maps near and far planes to depth 0 and 1" {
+    let proj = sw3d_mat4_perspective(90.0, 1.0, 1.0, 10.0)
+
+    let at_near = sw3d_mat4_transform_point(proj, vec3(0.0, 0.0, -1.0))
+    assert sw3d_test_approx_eq(at_near.w, 1.0, 0.001)
+    assert sw3d_test_approx_eq(at_near.z / at_near.w, 0.0, 0.001)
+
+    let at_far = sw3d_mat4_transform_point(proj, vec3(0.0, 0.0, -10.0))
+    assert sw3d_test_approx_eq(at_far.w, 10.0, 0.001)
+    assert sw3d_test_approx_eq(at_far.z / at_far.w, 1.0, 0.001)
+
+    // With 90 deg vertical FOV and aspect 1, (x=2, y=0, z=-2) projects to NDC x=1.
+    let edge = sw3d_mat4_transform_point(proj, vec3(2.0, 0.0, -2.0))
+    assert sw3d_test_approx_eq(edge.x / edge.w, 1.0, 0.01)
+}
+
+test "sw3d unit cube mesh has 24 vertices and 36 indices" {
+    let cube = sw3d_make_unit_cube_mesh()
+    assert cube.vertices.len() == 24
+    assert cube.indices.len() == 36
+}
+
+test "sw3d rasterize cube produces non-empty lit pixels and updates stats" {
+    let fb = framebuffer_new(32, 32)
+    let bg = rgba8(0, 0, 0, 255)
+    framebuffer_clear(mut fb, bg, 1.0)
+
+    let cube = sw3d_make_unit_cube_mesh()
+    let proj = sw3d_mat4_perspective(60.0, 1.0, 0.5, 20.0)
+    let view = sw3d_mat4_translation(0.0, 0.0, -2.5)
+    let mvp = sw3d_mat4_mul(proj, view)
+
+    let albedo = color4(0.8, 0.4, 0.2, 1.0)
+    let ambient = color4(0.1, 0.1, 0.1, 1.0)
+    let light = sw3d_test_dir_light()
+
+    sw3d_rasterize_mesh(mut fb, cube, mvp, albedo, ambient, light, vec3(0.0, 0.0, 1.0))
+
+    let center = framebuffer_get_pixel(fb, 16, 16)
+    assert center.r > 180
+    assert center.g > 80
+    assert center.b > 30
+    assert center.a == 255
+    assert framebuffer_get_depth(fb, 16, 16) < 1.0
+
+    // Corners remain background because cube does not cover them.
+    assert framebuffer_get_pixel(fb, 0, 0) == bg
+
+    assert fb.stats.draw_calls == 1
+    assert fb.stats.triangles > 0
+    assert fb.stats.vertices == fb.stats.triangles * 3
+}
+
+test "sw3d rasterize depth occlusion keeps front triangle over back triangle" {
+    let fb = framebuffer_new(32, 32)
+    framebuffer_clear(mut fb, rgba8(0, 0, 0, 255), 1.0)
+
+    let proj = sw3d_mat4_perspective(60.0, 1.0, 0.5, 20.0)
+    let ambient = color4(0.0, 0.0, 0.0, 1.0)
+    let light = sw3d_test_dir_light()
+    let light_dir = vec3(0.0, 0.0, 1.0)
+
+    let front_quad = sw3d_test_make_quad_mesh(-2.0, 0.8)
+    let back_quad = sw3d_test_make_quad_mesh(-5.0, 2.0)
+
+    // Draw front first (red), then back (blue). Front must remain visible at center.
+    sw3d_rasterize_mesh(mut fb, front_quad, proj, color4(1.0, 0.0, 0.0, 1.0), ambient, light, light_dir)
+    sw3d_rasterize_mesh(mut fb, back_quad, proj, color4(0.0, 0.0, 1.0, 1.0), ambient, light, light_dir)
+
+    let center = framebuffer_get_pixel(fb, 16, 16)
+    assert center.r > 200
+    assert center.b == 0
+    assert fb.stats.draw_calls == 2
+    assert fb.stats.triangles == 4
+}
+
+test "sw3d rasterize produces deterministic output across identical runs" {
+    let fb_a = framebuffer_new(24, 24)
+    let fb_b = framebuffer_new(24, 24)
+    framebuffer_clear(mut fb_a, rgba8(5, 10, 15, 255), 1.0)
+    framebuffer_clear(mut fb_b, rgba8(5, 10, 15, 255), 1.0)
+
+    let proj = sw3d_mat4_perspective(60.0, 1.0, 0.5, 20.0)
+    let view = sw3d_mat4_translation(0.0, 0.0, -3.0)
+    let mvp = sw3d_mat4_mul(proj, view)
+    let albedo = color4(0.5, 0.7, 0.9, 1.0)
+    let ambient = color4(0.15, 0.15, 0.15, 1.0)
+    let light = sw3d_test_dir_light()
+
+    let cube_a = sw3d_make_unit_cube_mesh()
+    let cube_b = sw3d_make_unit_cube_mesh()
+    sw3d_rasterize_mesh(mut fb_a, cube_a, mvp, albedo, ambient, light, vec3(0.3, 0.5, 0.8))
+    sw3d_rasterize_mesh(mut fb_b, cube_b, mvp, albedo, ambient, light, vec3(0.3, 0.5, 0.8))
+
+    assert fb_a.stats.triangles == fb_b.stats.triangles
+    assert fb_a.color.len() == fb_b.color.len()
+    let py: i32 = 0
+    while (py < 24) {
+        let px: i32 = 0
+        while (px < 24) {
+            assert framebuffer_get_pixel(fb_a, px, py) == framebuffer_get_pixel(fb_b, px, py)
+            assert framebuffer_get_depth(fb_a, px, py) == framebuffer_get_depth(fb_b, px, py)
+            px += 1
+        }
+        py += 1
+    }
+}
