@@ -59,3 +59,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **WP-30** (`feat/w7-batch2d`): Added deterministic 2D sprite quad batcher coalescing consecutive same-texture sprites, splitting on texture switch or `max_quads_per_batch` overflow, with `flip_x`/`flip_y` UV handling (`FR-REN-006/010`).
 - **WP-31** (`feat/w7-bench-budget`): Added `NFR-PERF-001..003` frame and binary-load budget evaluator (`render <= 8ms`, `physics <= 4ms`, `audio <= 1ms`, `logic <= 3.6ms`, `total <= 16.666ms`, `load < 500ms`).
 - Verification: `blood check` ok, **174/174** tests passed, `blood lint` 0 errors / 0 warnings, `pong2d.main` and `arena3d.main` exit `0`.
+
+### Wave 8 — PNG/JPEG/OGG Headers, Direct BNSC Scene Codec, Linux evdev & Final Docs (`WP-32..WP-35`)
+- **WP-32** (`feat/w8-img-aud-headers`): Added PNG `IHDR`, JPEG `SOF0/SOF2`, and OGG Vorbis identification header decoders/validators (`FR-AST-001/003/008`).
+- **WP-33** (`feat/w8-bnsc-scene`): Added direct little-endian binary `SceneData <-> BNSC` serializer/deserializer with IEEE-754 float bit encoding, typed `PropValue` tags, and CRC32 verification (`IF-003`, `NFR-PERF-003`).
+- **WP-34** (`feat/w8-evdev-decoder`): Added Linux 64-bit 24-byte `struct input_event` `evdev` decoder with key/mouse/gamepad/scroll mapping and `ABS_*` axis normalization (`FR-INP-003/004`).
+- **WP-35** (`feat/w8-final-docs`): Updated `docs/api/REFERENCE.md` and `docs/architecture/IMPLEMENTATION-STATUS.md`; removed remaining obsolete `.gitkeep` files in populated directories.
+- Verification: `blood check` ok, **191/191** tests passed, `blood lint` 0 errors / 0 warnings, `pong2d.main` and `arena3d.main` exit `0`.
+- **Tagged release:** `v0.1.0`.
