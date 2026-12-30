@@ -1,0 +1,543 @@
+// Bone Assets — Direct BNSC Binary Scene Serializer (FR-AST-005, IF-003, NFR-PERF-003)
+// Encodes and decodes canonical SceneData directly to/from a compact little-endian
+// binary payload wrapped in a CRC32-verified BNSC envelope (no JSON intermediate).
+//
+// Payload layout (all multi-byte integers little-endian):
+//   name:          str (u32 byte_len + UTF-8 bytes)
+//   asset_count:   u32
+//   assets:        [str; asset_count]
+//   object_count:  u32
+//   objects:       [GameObjectData; object_count]
+//     id:              u32
+//     parent_tag:      u8 (0 = None, 1 = Some + u32 parent_id)
+//     name:            str
+//     tag:             str
+//     active:          u8 (0 = false, 1 = true)
+//     pos_x..scale_z:  10 x f32 (IEEE-754 binary32, 4 bytes LE each)
+//     comp_count:      u32
+//     components:      [ComponentData; comp_count]
+//       type_name:     str
+//       enabled:       u8 (0 = false, 1 = true)
+//       prop_count:    u32
+//       props:         [PropEntry; prop_count]
+//         key:         str
+//         value_tag:   u8 (0=Bool, 1=I64, 2=F32, 3=Text, 4=AssetRef)
+//         value_body:  per tag
+
+pub const BNSCS_SECTION_COUNT: u32 = 3
+pub const BNSCS_PARENT_NONE: u8 = 0
+pub const BNSCS_PARENT_SOME: u8 = 1
+pub const BNSCS_PROP_BOOL: u8 = 0
+pub const BNSCS_PROP_I64: u8 = 1
+pub const BNSCS_PROP_F32: u8 = 2
+pub const BNSCS_PROP_TEXT: u8 = 3
+pub const BNSCS_PROP_ASSET_REF: u8 = 4
+pub const BNSCS_F32_SIGN_MASK: u32 = 2147483648
+pub const BNSCS_F32_EXP_MASK: u32 = 255
+pub const BNSCS_F32_MANT_MASK: u32 = 8388607
+pub const BNSCS_F32_QNAN_BITS: u32 = 2143289344
+pub const BNSCS_F32_POS_INF_BITS: u32 = 2139095040
+
+/// Appends a u64 in little-endian byte order.
+@overflow(wrap)
+fn bnscs_push_u64_le(mut out: Vec<u8>, v: u64) {
+    let lo: u32 = (v & 4294967295).to_u32()
+    let hi: u32 = ((v >> 32) & 4294967295).to_u32()
+    bnsc_push_u32_le(mut out, lo)
+    bnsc_push_u32_le(mut out, hi)
+}
+
+/// Appends a UTF-8 string as u32 byte length followed by raw bytes.
+fn bnscs_push_str(mut out: Vec<u8>, text: str) {
+    let n: u64 = text.len()
+    bnsc_push_u32_le(mut out, n.to_u32())
+    for i in 0..n {
+        out.push(text.byte(i))
+    }
+}
+
+/// Appends a boolean byte (0 = false, 1 = true).
+fn bnscs_push_bool_byte(mut out: Vec<u8>, value: bool) {
+    if (value) {
+        out.push(1)
+    } else {
+        out.push(0)
+    }
+}
+
+/// Encodes an f32 into IEEE-754 binary32 bits without precision loss for finite values.
+@overflow(wrap)
+pub fn bnscs_f32_to_bits(v: f32) -> u32 {
+    if (v != v) {
+        return BNSCS_F32_QNAN_BITS
+    }
+    let sign: u32 = if (v < 0.0) { BNSCS_F32_SIGN_MASK } else { 0 }
+    let abs_v: f32 = if (v < 0.0) { -v } else { v }
+    if (abs_v == 0.0) {
+        return sign
+    }
+    let x: f64 = abs_v.to_f64()
+    if (x > 340282346638528859811704183484516925440.0) {
+        return sign | BNSCS_F32_POS_INF_BITS
+    }
+    let exp: i64 = 0
+    while (x >= 2.0 && exp < 128) {
+        x = x * 0.5
+        exp = exp + 1
+    }
+    while (x < 1.0 && exp > -150) {
+        x = x * 2.0
+        exp = exp - 1
+    }
+    if (exp > 127) {
+        return sign | BNSCS_F32_POS_INF_BITS
+    }
+    if (exp < -126) {
+        let shift: i64 = -126 - exp
+        for _i in 0..shift {
+            x = x * 0.5
+        }
+        let sub_mant: u32 = (x * 8388608.0 + 0.5).to_u64().to_u32()
+        return sign | (sub_mant & BNSCS_F32_MANT_MASK)
+    }
+    let biased: u32 = (exp + 127).to_u32()
+    let mant: u32 = ((x - 1.0) * 8388608.0 + 0.5).to_u64().to_u32()
+    if (mant >= 8388608) {
+        return sign | ((biased + 1) << 23)
+    }
+    sign | (biased << 23) | mant
+}
+
+/// Decodes IEEE-754 binary32 bits back to an f32.
+@overflow(wrap)
+pub fn bnscs_bits_to_f32(bits: u32) -> f32 {
+    let sign: u32 = bits & BNSCS_F32_SIGN_MASK
+    let exp_bits: u32 = (bits >> 23) & BNSCS_F32_EXP_MASK
+    let mant: u32 = bits & BNSCS_F32_MANT_MASK
+    if (exp_bits == BNSCS_F32_EXP_MASK) {
+        let big: f64 = 340282346638528859811704183484516925440.0
+        if (mant != 0) {
+            return 0.0
+        }
+        if (sign != 0) {
+            return (-big).to_f32()
+        }
+        return big.to_f32()
+    }
+    if (exp_bits == 0) {
+        if (mant == 0) {
+            return 0.0
+        }
+        let sub: f64 = mant.to_f64() / 8388608.0
+        for _i in 0..126 {
+            sub = sub * 0.5
+        }
+        if (sign != 0) {
+            return (-sub).to_f32()
+        }
+        return sub.to_f32()
+    }
+    let val: f64 = 1.0 + mant.to_f64() / 8388608.0
+    let exp: i64 = exp_bits.to_i64() - 127
+    if (exp > 0) {
+        for _i in 0..exp {
+            val = val * 2.0
+        }
+    } else if (exp < 0) {
+        let steps: i64 = -exp
+        for _i in 0..steps {
+            val = val * 0.5
+        }
+    }
+    if (sign != 0) {
+        return (-val).to_f32()
+    }
+    val.to_f32()
+}
+
+/// Appends an f32 in little-endian IEEE-754 binary32 form.
+fn bnscs_push_f32_le(mut out: Vec<u8>, v: f32) {
+    bnsc_push_u32_le(mut out, bnscs_f32_to_bits(v))
+}
+
+/// Appends a single PropEntry to the binary payload.
+fn bnscs_push_prop(mut out: Vec<u8>, entry: PropEntry) {
+    bnscs_push_str(mut out, entry.key)
+    match (entry.value) {
+        .Bool(b) => {
+            out.push(BNSCS_PROP_BOOL)
+            bnscs_push_bool_byte(mut out, b)
+        }
+        .I64(n) => {
+            out.push(BNSCS_PROP_I64)
+            bnscs_push_u64_le(mut out, n.to_u64())
+        }
+        .F32(f) => {
+            out.push(BNSCS_PROP_F32)
+            bnscs_push_f32_le(mut out, f)
+        }
+        .Text(s) => {
+            out.push(BNSCS_PROP_TEXT)
+            bnscs_push_str(mut out, s)
+        }
+        .AssetRef(r) => {
+            out.push(BNSCS_PROP_ASSET_REF)
+            bnscs_push_str(mut out, r)
+        }
+    }
+}
+
+/// Appends a single ComponentData to the binary payload.
+fn bnscs_push_component(mut out: Vec<u8>, comp: ComponentData) {
+    bnscs_push_str(mut out, comp.type_name)
+    bnscs_push_bool_byte(mut out, comp.enabled)
+    let pn: u64 = comp.props.len()
+    bnsc_push_u32_le(mut out, pn.to_u32())
+    for i in 0..pn {
+        bnscs_push_prop(mut out, comp.props[i])
+    }
+}
+
+/// Appends a single GameObjectData to the binary payload.
+fn bnscs_push_object(mut out: Vec<u8>, obj: GameObjectData) {
+    bnsc_push_u32_le(mut out, obj.id)
+    match (obj.parent_id) {
+        .None => {
+            out.push(BNSCS_PARENT_NONE)
+        }
+        .Some(pid) => {
+            out.push(BNSCS_PARENT_SOME)
+            bnsc_push_u32_le(mut out, pid)
+        }
+    }
+    bnscs_push_str(mut out, obj.name)
+    bnscs_push_str(mut out, obj.tag)
+    bnscs_push_bool_byte(mut out, obj.active)
+    bnscs_push_f32_le(mut out, obj.pos_x)
+    bnscs_push_f32_le(mut out, obj.pos_y)
+    bnscs_push_f32_le(mut out, obj.pos_z)
+    bnscs_push_f32_le(mut out, obj.rot_x)
+    bnscs_push_f32_le(mut out, obj.rot_y)
+    bnscs_push_f32_le(mut out, obj.rot_z)
+    bnscs_push_f32_le(mut out, obj.rot_w)
+    bnscs_push_f32_le(mut out, obj.scale_x)
+    bnscs_push_f32_le(mut out, obj.scale_y)
+    bnscs_push_f32_le(mut out, obj.scale_z)
+    let cn: u64 = obj.components.len()
+    bnsc_push_u32_le(mut out, cn.to_u32())
+    for i in 0..cn {
+        bnscs_push_component(mut out, obj.components[i])
+    }
+}
+
+/// Reads a single byte from buf at offset, advancing offset by 1.
+fn bnscs_read_u8(buf: Vec<u8>, mut offset: u64) -> Result<u8, BoneError> {
+    if (offset >= buf.len()) {
+        return .Err(bone_error_at(.InvalidBinaryCache, "bnsc_scene", "truncated u8", offset))
+    }
+    let b: u8 = buf[offset]
+    offset = offset + 1
+    .Ok(b)
+}
+
+/// Reads a validated boolean byte (0 or 1), advancing offset by 1.
+fn bnscs_read_bool(buf: Vec<u8>, mut offset: u64) -> Result<bool, BoneError> {
+    let start: u64 = offset
+    let b: u8 = match (bnscs_read_u8(buf, mut offset)) {
+        .Ok(v) => v
+        .Err(e) => { return .Err(e) }
+    }
+    if (b == 0) {
+        return .Ok(false)
+    }
+    if (b == 1) {
+        return .Ok(true)
+    }
+    .Err(bone_error_at(.InvalidBinaryCache, "bnsc_scene", "invalid bool byte", start))
+}
+
+/// Reads a little-endian u32 from buf at offset, advancing offset by 4.
+fn bnscs_read_u32(buf: Vec<u8>, mut offset: u64) -> Result<u32, BoneError> {
+    let v: u32 = match (bnsc_read_u32_le(buf, offset)) {
+        .Ok(x) => x
+        .Err(e) => { return .Err(e) }
+    }
+    offset = offset + 4
+    .Ok(v)
+}
+
+/// Reads a little-endian i64 from buf at offset, advancing offset by 8.
+@overflow(wrap)
+fn bnscs_read_i64(buf: Vec<u8>, mut offset: u64) -> Result<i64, BoneError> {
+    let lo: u32 = match (bnscs_read_u32(buf, mut offset)) {
+        .Ok(x) => x
+        .Err(e) => { return .Err(e) }
+    }
+    let hi: u32 = match (bnscs_read_u32(buf, mut offset)) {
+        .Ok(x) => x
+        .Err(e) => { return .Err(e) }
+    }
+    let bits: u64 = lo.to_u64() | (hi.to_u64() << 32)
+    .Ok(bits.to_i64())
+}
+
+/// Reads a little-endian IEEE-754 binary32 f32, advancing offset by 4.
+fn bnscs_read_f32(buf: Vec<u8>, mut offset: u64) -> Result<f32, BoneError> {
+    let bits: u32 = match (bnscs_read_u32(buf, mut offset)) {
+        .Ok(x) => x
+        .Err(e) => { return .Err(e) }
+    }
+    .Ok(bnscs_bits_to_f32(bits))
+}
+
+/// Reads a length-prefixed UTF-8 string, advancing offset past its bytes.
+fn bnscs_read_str(buf: Vec<u8>, mut offset: u64) -> Result<str, BoneError> {
+    let len_u32: u32 = match (bnscs_read_u32(buf, mut offset)) {
+        .Ok(x) => x
+        .Err(e) => { return .Err(e) }
+    }
+    let n: u64 = len_u32.to_u64()
+    if (offset + n > buf.len()) {
+        return .Err(bone_error_at(.InvalidBinaryCache, "bnsc_scene", "truncated string", offset))
+    }
+    let raw: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n)
+    for i in 0..n {
+        raw.push_byte(buf[offset + i])
+    }
+    let start: u64 = offset
+    offset = offset + n
+    let text: str = try {
+        raw.to_str()?
+    } catch {
+        _ => {
+            return .Err(bone_error_at(.InvalidBinaryCache, "bnsc_scene", "invalid UTF-8 string", start))
+        }
+    }
+    .Ok(text)
+}
+
+/// Reads a single PropEntry with strict tag validation.
+fn bnscs_read_prop(buf: Vec<u8>, mut offset: u64) -> Result<PropEntry, BoneError> {
+    let key: str = match (bnscs_read_str(buf, mut offset)) {
+        .Ok(s) => s
+        .Err(e) => { return .Err(e) }
+    }
+    let tag_off: u64 = offset
+    let tag: u8 = match (bnscs_read_u8(buf, mut offset)) {
+        .Ok(t) => t
+        .Err(e) => { return .Err(e) }
+    }
+    let value: PropValue = if (tag == BNSCS_PROP_BOOL) {
+        let b: bool = match (bnscs_read_bool(buf, mut offset)) {
+            .Ok(v) => v
+            .Err(e) => { return .Err(e) }
+        }
+        .Bool(b)
+    } else if (tag == BNSCS_PROP_I64) {
+        let n: i64 = match (bnscs_read_i64(buf, mut offset)) {
+            .Ok(v) => v
+            .Err(e) => { return .Err(e) }
+        }
+        .I64(n)
+    } else if (tag == BNSCS_PROP_F32) {
+        let f: f32 = match (bnscs_read_f32(buf, mut offset)) {
+            .Ok(v) => v
+            .Err(e) => { return .Err(e) }
+        }
+        .F32(f)
+    } else if (tag == BNSCS_PROP_TEXT) {
+        let s: str = match (bnscs_read_str(buf, mut offset)) {
+            .Ok(v) => v
+            .Err(e) => { return .Err(e) }
+        }
+        .Text(s)
+    } else if (tag == BNSCS_PROP_ASSET_REF) {
+        let r: str = match (bnscs_read_str(buf, mut offset)) {
+            .Ok(v) => v
+            .Err(e) => { return .Err(e) }
+        }
+        .AssetRef(r)
+    } else {
+        return .Err(bone_error_at(.InvalidBinaryCache, "bnsc_scene", "unknown PropValue tag", tag_off))
+    }
+    .Ok(PropEntry {
+        key: key
+        value: value
+    })
+}
+
+/// Reads a single ComponentData with all of its typed properties.
+fn bnscs_read_component(buf: Vec<u8>, mut offset: u64) -> Result<ComponentData, BoneError> {
+    let type_name: str = match (bnscs_read_str(buf, mut offset)) {
+        .Ok(s) => s
+        .Err(e) => { return .Err(e) }
+    }
+    let enabled: bool = match (bnscs_read_bool(buf, mut offset)) {
+        .Ok(b) => b
+        .Err(e) => { return .Err(e) }
+    }
+    let prop_count_u32: u32 = match (bnscs_read_u32(buf, mut offset)) {
+        .Ok(c) => c
+        .Err(e) => { return .Err(e) }
+    }
+    let props: Vec<PropEntry> = []
+    let prop_count: u64 = prop_count_u32.to_u64()
+    for _i in 0..prop_count {
+        let entry: PropEntry = match (bnscs_read_prop(buf, mut offset)) {
+            .Ok(p) => p
+            .Err(e) => { return .Err(e) }
+        }
+        props.push(entry)
+    }
+    .Ok(ComponentData {
+        type_name: type_name
+        enabled: enabled
+        props: props
+    })
+}
+
+/// Reads a single GameObjectData with transform and components.
+fn bnscs_read_object(buf: Vec<u8>, mut offset: u64) -> Result<GameObjectData, BoneError> {
+    let id: u32 = match (bnscs_read_u32(buf, mut offset)) {
+        .Ok(v) => v
+        .Err(e) => { return .Err(e) }
+    }
+    let parent_tag_off: u64 = offset
+    let parent_tag: u8 = match (bnscs_read_u8(buf, mut offset)) {
+        .Ok(t) => t
+        .Err(e) => { return .Err(e) }
+    }
+    let parent_id: Option<u32> = if (parent_tag == BNSCS_PARENT_NONE) {
+        .None
+    } else if (parent_tag == BNSCS_PARENT_SOME) {
+        let pid: u32 = match (bnscs_read_u32(buf, mut offset)) {
+            .Ok(v) => v
+            .Err(e) => { return .Err(e) }
+        }
+        .Some(pid)
+    } else {
+        return .Err(bone_error_at(.InvalidBinaryCache, "bnsc_scene", "invalid parent_id tag", parent_tag_off))
+    }
+    let name: str = match (bnscs_read_str(buf, mut offset)) {
+        .Ok(s) => s
+        .Err(e) => { return .Err(e) }
+    }
+    let tag: str = match (bnscs_read_str(buf, mut offset)) {
+        .Ok(s) => s
+        .Err(e) => { return .Err(e) }
+    }
+    let active: bool = match (bnscs_read_bool(buf, mut offset)) {
+        .Ok(b) => b
+        .Err(e) => { return .Err(e) }
+    }
+    let pos_x: f32 = match (bnscs_read_f32(buf, mut offset)) { .Ok(v) => v, .Err(e) => { return .Err(e) } }
+    let pos_y: f32 = match (bnscs_read_f32(buf, mut offset)) { .Ok(v) => v, .Err(e) => { return .Err(e) } }
+    let pos_z: f32 = match (bnscs_read_f32(buf, mut offset)) { .Ok(v) => v, .Err(e) => { return .Err(e) } }
+    let rot_x: f32 = match (bnscs_read_f32(buf, mut offset)) { .Ok(v) => v, .Err(e) => { return .Err(e) } }
+    let rot_y: f32 = match (bnscs_read_f32(buf, mut offset)) { .Ok(v) => v, .Err(e) => { return .Err(e) } }
+    let rot_z: f32 = match (bnscs_read_f32(buf, mut offset)) { .Ok(v) => v, .Err(e) => { return .Err(e) } }
+    let rot_w: f32 = match (bnscs_read_f32(buf, mut offset)) { .Ok(v) => v, .Err(e) => { return .Err(e) } }
+    let scale_x: f32 = match (bnscs_read_f32(buf, mut offset)) { .Ok(v) => v, .Err(e) => { return .Err(e) } }
+    let scale_y: f32 = match (bnscs_read_f32(buf, mut offset)) { .Ok(v) => v, .Err(e) => { return .Err(e) } }
+    let scale_z: f32 = match (bnscs_read_f32(buf, mut offset)) { .Ok(v) => v, .Err(e) => { return .Err(e) } }
+    let comp_count_u32: u32 = match (bnscs_read_u32(buf, mut offset)) {
+        .Ok(c) => c
+        .Err(e) => { return .Err(e) }
+    }
+    let components: Vec<ComponentData> = []
+    let comp_count: u64 = comp_count_u32.to_u64()
+    for _i in 0..comp_count {
+        let comp: ComponentData = match (bnscs_read_component(buf, mut offset)) {
+            .Ok(c) => c
+            .Err(e) => { return .Err(e) }
+        }
+        components.push(comp)
+    }
+    .Ok(GameObjectData {
+        id: id
+        parent_id: parent_id
+        name: name
+        tag: tag
+        active: active
+        pos_x: pos_x
+        pos_y: pos_y
+        pos_z: pos_z
+        rot_x: rot_x
+        rot_y: rot_y
+        rot_z: rot_z
+        rot_w: rot_w
+        scale_x: scale_x
+        scale_y: scale_y
+        scale_z: scale_z
+        components: components
+    })
+}
+
+/// Encodes a SceneData directly into a compact little-endian BNSC binary envelope.
+pub fn bnscs_encode_scene(scene: SceneData) -> Result<Vec<u8>, BoneError> {
+    if (scene.schema_version != SCENE_SCHEMA_VERSION) {
+        return .Err(bone_error_at(.InvalidBinaryCache, "bnsc_scene", "unsupported scene schema version", 0))
+    }
+    let payload: Vec<u8> = []
+    bnscs_push_str(mut payload, scene.name)
+    let asset_count: u64 = scene.assets.len()
+    bnsc_push_u32_le(mut payload, asset_count.to_u32())
+    for i in 0..asset_count {
+        bnscs_push_str(mut payload, scene.assets[i])
+    }
+    let obj_count: u64 = scene.objects.len()
+    bnsc_push_u32_le(mut payload, obj_count.to_u32())
+    for i in 0..obj_count {
+        bnscs_push_object(mut payload, scene.objects[i])
+    }
+    .Ok(bnsc_encode_envelope(BNSCS_SECTION_COUNT, payload))
+}
+
+/// Decodes a CRC32-verified BNSC binary envelope directly into SceneData.
+pub fn bnscs_decode_scene(buf: Vec<u8>) -> Result<SceneData, BoneError> {
+    let env: BnscEnvelope = match (bnsc_decode_envelope(buf)) {
+        .Ok(e) => e
+        .Err(err) => { return .Err(err) }
+    }
+    let payload: Vec<u8> = env.payload
+    let offset: u64 = 0
+    let name: str = match (bnscs_read_str(payload, mut offset)) {
+        .Ok(s) => s
+        .Err(e) => { return .Err(e) }
+    }
+    let asset_count_u32: u32 = match (bnscs_read_u32(payload, mut offset)) {
+        .Ok(c) => c
+        .Err(e) => { return .Err(e) }
+    }
+    let assets: Vec<str> = []
+    let asset_count: u64 = asset_count_u32.to_u64()
+    for _i in 0..asset_count {
+        let asset_path: str = match (bnscs_read_str(payload, mut offset)) {
+            .Ok(s) => s
+            .Err(e) => { return .Err(e) }
+        }
+        assets.push(asset_path)
+    }
+    let obj_count_u32: u32 = match (bnscs_read_u32(payload, mut offset)) {
+        .Ok(c) => c
+        .Err(e) => { return .Err(e) }
+    }
+    let objects: Vec<GameObjectData> = []
+    let obj_count: u64 = obj_count_u32.to_u64()
+    for _i in 0..obj_count {
+        let obj: GameObjectData = match (bnscs_read_object(payload, mut offset)) {
+            .Ok(o) => o
+            .Err(e) => { return .Err(e) }
+        }
+        objects.push(obj)
+    }
+    if (offset != payload.len()) {
+        return .Err(bone_error_at(.InvalidBinaryCache, "bnsc_scene", "trailing bytes in BNSC scene payload", offset))
+    }
+    .Ok(SceneData {
+        schema_version: env.header.schema_version
+        name: name
+        objects: objects
+        assets: assets
+    })
+}

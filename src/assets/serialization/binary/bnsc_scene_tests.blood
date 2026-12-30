@@ -1,0 +1,231 @@
+// Bone WP-33 Unit Tests — Direct BNSC Binary Scene Serializer
+
+fn bnscs_test_sample_scene() -> SceneData {
+    let props: Vec<PropEntry> = [
+        PropEntry { key: "visible", value: .Bool(true) },
+        PropEntry { key: "layers", value: .I64(-42) },
+        PropEntry { key: "speed", value: .F32(3.25) },
+        PropEntry { key: "label", value: .Text("hero") },
+        PropEntry { key: "mesh", value: .AssetRef("meshes/hero.glb") }
+    ]
+    let comp: ComponentData = ComponentData {
+        type_name: "MeshRenderer"
+        enabled: true
+        props: props
+    }
+    let root: GameObjectData = GameObjectData {
+        id: 1
+        parent_id: .None
+        name: "Root"
+        tag: "level"
+        active: true
+        pos_x: 1.5
+        pos_y: -2.25
+        pos_z: 3.0
+        rot_x: 0.0
+        rot_y: 0.5
+        rot_z: 0.0
+        rot_w: 0.875
+        scale_x: 1.0
+        scale_y: 2.0
+        scale_z: 0.5
+        components: []
+    }
+    let child: GameObjectData = GameObjectData {
+        id: 2
+        parent_id: .Some(1)
+        name: "Player"
+        tag: "actor"
+        active: false
+        pos_x: -4.0
+        pos_y: 0.0
+        pos_z: 12.5
+        rot_x: 0.0
+        rot_y: 0.0
+        rot_z: 0.0
+        rot_w: 1.0
+        scale_x: 1.0
+        scale_y: 1.0
+        scale_z: 1.0
+        components: [comp]
+    }
+    SceneData {
+        schema_version: SCENE_SCHEMA_VERSION
+        name: "Arena"
+        objects: [root, child]
+        assets: ["meshes/hero.glb", "textures/floor.png"]
+    }
+}
+
+test "bnsc_scene empty scene round-trips exactly" {
+    let empty: SceneData = scene_data_empty("EmptyScene")
+    let encoded: Vec<u8> = match (bnscs_encode_scene(empty)) {
+        .Ok(b) => b
+        .Err(_e) => {
+            assert false
+            return
+        }
+    }
+    assert encoded.len() > BNSC_HEADER_SIZE
+    assert encoded[0] == BNSC_MAGIC_0
+    assert encoded[1] == BNSC_MAGIC_1
+    assert encoded[2] == BNSC_MAGIC_2
+    assert encoded[3] == BNSC_MAGIC_3
+
+    match (bnscs_decode_scene(encoded)) {
+        .Ok(decoded) => {
+            assert decoded.schema_version == SCENE_SCHEMA_VERSION
+            assert decoded.name == "EmptyScene"
+            assert decoded.objects.len() == 0
+            assert decoded.assets.len() == 0
+        }
+        .Err(_e) => {
+            assert false
+        }
+    }
+}
+
+test "bnsc_scene multi-object hierarchy and all PropValue variants round-trip" {
+    let scene: SceneData = bnscs_test_sample_scene()
+    let encoded: Vec<u8> = match (bnscs_encode_scene(scene)) {
+        .Ok(b) => b
+        .Err(_e) => {
+            assert false
+            return
+        }
+    }
+    match (bnscs_decode_scene(encoded)) {
+        .Ok(decoded) => {
+            assert decoded.schema_version == SCENE_SCHEMA_VERSION
+            assert decoded.name == "Arena"
+            assert decoded.assets.len() == 2
+            assert decoded.assets[0] == "meshes/hero.glb"
+            assert decoded.assets[1] == "textures/floor.png"
+            assert decoded.objects.len() == 2
+
+            let r: GameObjectData = decoded.objects[0]
+            assert r.id == 1
+            assert r.parent_id == .None
+            assert r.name == "Root"
+            assert r.tag == "level"
+            assert r.active
+            assert r.pos_x == 1.5
+            assert r.pos_y == -2.25
+            assert r.pos_z == 3.0
+            assert r.rot_y == 0.5
+            assert r.rot_w == 0.875
+            assert r.scale_y == 2.0
+            assert r.scale_z == 0.5
+            assert r.components.len() == 0
+
+            let c: GameObjectData = decoded.objects[1]
+            assert c.id == 2
+            assert c.parent_id == .Some(1)
+            assert c.name == "Player"
+            assert c.tag == "actor"
+            assert !c.active
+            assert c.pos_x == -4.0
+            assert c.pos_z == 12.5
+            assert c.components.len() == 1
+
+            let comp: ComponentData = c.components[0]
+            assert comp.type_name == "MeshRenderer"
+            assert comp.enabled
+            assert comp.props.len() == 5
+            assert comp.props[0].key == "visible"
+            assert comp.props[0].value == .Bool(true)
+            assert comp.props[1].key == "layers"
+            assert comp.props[1].value == .I64(-42)
+            assert comp.props[2].key == "speed"
+            assert comp.props[2].value == .F32(3.25)
+            assert comp.props[3].key == "label"
+            assert comp.props[3].value == .Text("hero")
+            assert comp.props[4].key == "mesh"
+            assert comp.props[4].value == .AssetRef("meshes/hero.glb")
+        }
+        .Err(_e) => {
+            assert false
+        }
+    }
+}
+
+test "bnsc_scene rejects bit-flip CRC32 corruption" {
+    let encoded: Vec<u8> = match (bnscs_encode_scene(bnscs_test_sample_scene())) {
+        .Ok(b) => b
+        .Err(_e) => {
+            assert false
+            return
+        }
+    }
+    let flipped: Vec<u8> = encoded.clone()
+    flipped[BNSC_HEADER_SIZE] = flipped[BNSC_HEADER_SIZE] ^ 1
+    match (bnscs_decode_scene(flipped)) {
+        .Ok(_s) => { assert false }
+        .Err(e) => {
+            assert e.kind == .InvalidBinaryCache
+        }
+    }
+}
+
+test "bnsc_scene rejects truncated payload" {
+    let encoded: Vec<u8> = match (bnscs_encode_scene(bnscs_test_sample_scene())) {
+        .Ok(b) => b
+        .Err(_e) => {
+            assert false
+            return
+        }
+    }
+    let trunc_len: u64 = encoded.len() - 5
+    let truncated: Vec<u8> = []
+    for i in 0..trunc_len {
+        truncated.push(encoded[i])
+    }
+    match (bnscs_decode_scene(truncated)) {
+        .Ok(_s) => { assert false }
+        .Err(e) => {
+            assert e.kind == .InvalidBinaryCache
+        }
+    }
+}
+
+test "bnsc_scene rejects unknown PropValue tag" {
+    let encoded: Vec<u8> = match (bnscs_encode_scene(bnscs_test_sample_scene())) {
+        .Ok(b) => b
+        .Err(_e) => {
+            assert false
+            return
+        }
+    }
+    let env: BnscEnvelope = match (bnsc_decode_envelope(encoded)) {
+        .Ok(e) => e
+        .Err(_err) => {
+            assert false
+            return
+        }
+    }
+    // Locate the first PropEntry key ("visible") and overwrite its following tag byte.
+    let bad_payload: Vec<u8> = env.payload.clone()
+    let n: u64 = bad_payload.len()
+    let found: bool = false
+    for i in 0..n {
+        if (!found && i + 7 < n
+            && bad_payload[i] == 118
+            && bad_payload[i + 1] == 105
+            && bad_payload[i + 2] == 115
+            && bad_payload[i + 3] == 105
+            && bad_payload[i + 4] == 98
+            && bad_payload[i + 5] == 108
+            && bad_payload[i + 6] == 101) {
+            bad_payload[i + 7] = 99
+            found = true
+        }
+    }
+    assert found
+    let rewrapped: Vec<u8> = bnsc_encode_envelope(BNSCS_SECTION_COUNT, bad_payload)
+    match (bnscs_decode_scene(rewrapped)) {
+        .Ok(_s) => { assert false }
+        .Err(e) => {
+            assert e.kind == .InvalidBinaryCache
+        }
+    }
+}
