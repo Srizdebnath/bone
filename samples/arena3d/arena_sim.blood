@@ -1,0 +1,185 @@
+// Bone 3D Sample Game — Headless Arena Simulation (FR-TOL-002, M4)
+// Reuses bone's CharacterController3D, RigidBody3D, InputState, Camera, and LightDesc.
+
+pub const ARENA_HALF_EXTENT: f32 = 10.0
+pub const ARENA_WALL_HALF_THICK: f32 = 1.0
+pub const ARENA_WALL_HALF_HEIGHT: f32 = 3.0
+pub const ARENA_FLOOR_HALF_THICK: f32 = 0.5
+pub const ARENA_PLAYER_RADIUS: f32 = 0.4
+pub const ARENA_PLAYER_HALF_HEIGHT: f32 = 0.6
+pub const ARENA_MOVE_SPEED: f32 = 6.0
+pub const ARENA_JUMP_SPEED: f32 = 5.5
+pub const ARENA_VIEW_WIDTH: u32 = 320
+pub const ARENA_VIEW_HEIGHT: u32 = 180
+
+/// Headless simulation state for a bounded 3D arena with a kinematic player.
+pub struct ArenaState {
+    pub player: CharacterController3D
+    pub colliders: Vec<RigidBody3D>
+    pub camera: Camera
+    pub sun_light: LightDesc
+    pub frame_count: u64
+    pub jump_count: u32
+}
+
+/// Clamps an f32 value to the inclusive range [lo, hi].
+pub fn arena_clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if (v < lo) {
+        lo
+    } else if (v > hi) {
+        hi
+    } else {
+        v
+    }
+}
+
+/// Builds static floor and four perimeter wall colliders for the 3D arena.
+pub fn arena_make_colliders() -> Vec<RigidBody3D> {
+    let wall_span = ARENA_HALF_EXTENT + ARENA_WALL_HALF_THICK
+    let floor = rigid_body_3d_new(
+        1
+        .Static
+        vec3(0.0, -ARENA_FLOOR_HALF_THICK, 0.0)
+        0.0
+        .Box(vec3(wall_span, ARENA_FLOOR_HALF_THICK, wall_span))
+    )
+    let north = rigid_body_3d_new(
+        2
+        .Static
+        vec3(0.0, ARENA_WALL_HALF_HEIGHT, -wall_span)
+        0.0
+        .Box(vec3(wall_span, ARENA_WALL_HALF_HEIGHT, ARENA_WALL_HALF_THICK))
+    )
+    let south = rigid_body_3d_new(
+        3
+        .Static
+        vec3(0.0, ARENA_WALL_HALF_HEIGHT, wall_span)
+        0.0
+        .Box(vec3(wall_span, ARENA_WALL_HALF_HEIGHT, ARENA_WALL_HALF_THICK))
+    )
+    let east = rigid_body_3d_new(
+        4
+        .Static
+        vec3(wall_span, ARENA_WALL_HALF_HEIGHT, 0.0)
+        0.0
+        .Box(vec3(ARENA_WALL_HALF_THICK, ARENA_WALL_HALF_HEIGHT, wall_span))
+    )
+    let west = rigid_body_3d_new(
+        5
+        .Static
+        vec3(-wall_span, ARENA_WALL_HALF_HEIGHT, 0.0)
+        0.0
+        .Box(vec3(ARENA_WALL_HALF_THICK, ARENA_WALL_HALF_HEIGHT, wall_span))
+    )
+    let list: Vec<RigidBody3D> = []
+    list.push(floor)
+    list.push(north)
+    list.push(south)
+    list.push(east)
+    list.push(west)
+    list
+}
+
+/// Creates the default third-person perspective camera overlooking the arena.
+pub fn arena_make_camera() -> Camera {
+    let cam = camera_perspective(60.0, ARENA_VIEW_WIDTH, ARENA_VIEW_HEIGHT)
+    cam.position = vec3(0.0, 6.0, 12.0)
+    cam.target = vec3(0.0, 1.0, 0.0)
+    cam
+}
+
+/// Creates the primary directional sun light for Lambert shading.
+pub fn arena_make_sun_light() -> LightDesc {
+    LightDesc {
+        kind: .Directional
+        color_r: 1.0
+        color_g: 0.96
+        color_b: 0.9
+        intensity: 1.0
+        range: 0.0
+        inner_cone_cos: 1.0
+        outer_cone_cos: 1.0
+    }
+}
+
+/// Creates a fresh 3D arena with the player spawned above the floor center.
+pub fn arena_state_new() -> ArenaState {
+    let spawn = vec3(0.0, ARENA_PLAYER_HALF_HEIGHT + ARENA_PLAYER_RADIUS + 1.0, 0.0)
+    ArenaState {
+        player: character_controller_3d_new(spawn, ARENA_PLAYER_RADIUS, ARENA_PLAYER_HALF_HEIGHT)
+        colliders: arena_make_colliders()
+        camera: arena_make_camera()
+        sun_light: arena_make_sun_light()
+        frame_count: 0
+        jump_count: 0
+    }
+}
+
+/// Computes desired horizontal movement and jump impulse from `InputState`.
+pub fn arena_compute_desired_vel(mut state: ArenaState, input: InputState) -> Vec3 {
+    let dx: f32 = 0.0
+    let dz: f32 = 0.0
+    if (input_key_down(input, .A) || input_key_down(input, .Left)) {
+        dx -= 1.0
+    }
+    if (input_key_down(input, .D) || input_key_down(input, .Right)) {
+        dx += 1.0
+    }
+    if (input_key_down(input, .W) || input_key_down(input, .Up)) {
+        dz -= 1.0
+    }
+    if (input_key_down(input, .S) || input_key_down(input, .Down)) {
+        dz += 1.0
+    }
+
+    let dy: f32 = 0.0
+    if (state.player.is_grounded && input_key_pressed(input, .Space)) {
+        dy = ARENA_JUMP_SPEED
+        state.player.velocity = vec3(state.player.velocity.x, ARENA_JUMP_SPEED, state.player.velocity.z)
+        state.jump_count += 1
+    }
+
+    vec3(dx * ARENA_MOVE_SPEED, dy, dz * ARENA_MOVE_SPEED)
+}
+
+/// Keeps the player's horizontal position strictly inside arena perimeter bounds.
+pub fn arena_clamp_bounds(mut state: ArenaState) {
+    let limit = ARENA_HALF_EXTENT - ARENA_PLAYER_RADIUS
+    let cx = arena_clamp_f32(state.player.position.x, -limit, limit)
+    let cz = arena_clamp_f32(state.player.position.z, -limit, limit)
+    state.player.position = vec3(cx, state.player.position.y, cz)
+}
+
+/// Updates the follow camera pose to track the player from behind and above.
+pub fn arena_update_camera(mut state: ArenaState) {
+    let p = state.player.position
+    state.camera.target = p
+    state.camera.position = vec3(p.x, p.y + 4.5, p.z + 9.0)
+}
+
+/// Steps the 3D arena simulation by `dt` seconds.
+pub fn arena_step(mut state: ArenaState, input: InputState, dt: f32) {
+    if (dt <= 0.0) {
+        return
+    }
+    let desired = arena_compute_desired_vel(mut state, input)
+    character_controller_3d_move(mut state.player, desired, state.colliders, dt)
+    arena_clamp_bounds(mut state)
+    arena_update_camera(mut state)
+    state.frame_count += 1
+}
+
+/// Shades an upward-facing floor surface using the arena's directional `LightDesc`.
+pub fn arena_shade_floor(state: ArenaState, base: Color4) -> Color4 {
+    let floor_normal = vec3(0.0, 1.0, 0.0)
+    let sun_dir = vec3(0.3, 0.9, 0.2)
+    lambert_shade_desc(base, floor_normal, sun_dir, state.sun_light, 1.0, 0.2)
+}
+
+/// Returns true if the player capsule center is inside the arena perimeter.
+pub fn arena_is_within_bounds(state: ArenaState) -> bool {
+    let limit = ARENA_HALF_EXTENT - ARENA_PLAYER_RADIUS + 0.001
+    p3d_abs(state.player.position.x) <= limit &&
+    p3d_abs(state.player.position.z) <= limit &&
+    state.player.position.y >= 0.0
+}

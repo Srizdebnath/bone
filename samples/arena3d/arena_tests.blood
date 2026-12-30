@@ -1,0 +1,83 @@
+// Bone 3D Sample Game — Arena Simulation Tests (FR-TOL-002)
+
+test "arena player falls under gravity and lands on floor" {
+    let state = arena_state_new()
+    let input = input_state_new()
+    let start_y = state.player.position.y
+    assert !state.player.is_grounded
+
+    let i: u32 = 0
+    while (i < 60) {
+        arena_step(mut state, input, FIXED_DT_F32)
+        i += 1
+    }
+
+    assert state.player.position.y < start_y
+    assert state.player.is_grounded
+    assert arena_is_within_bounds(state)
+    assert state.frame_count == 60
+}
+
+test "arena player moves with WASD and stays clamped inside walls" {
+    let state = arena_state_new()
+    let input = input_state_new()
+
+    // Settle onto the floor first.
+    let i: u32 = 0
+    while (i < 45) {
+        arena_step(mut state, input, FIXED_DT_F32)
+        i += 1
+    }
+    assert state.player.is_grounded
+
+    let start_x = state.player.position.x
+    input_inject_event(mut input, .KeyDown(.D))
+    input_begin_frame(mut input)
+
+    let j: u32 = 0
+    while (j < 20) {
+        arena_step(mut state, input, FIXED_DT_F32)
+        j += 1
+    }
+    assert state.player.position.x > start_x
+
+    // Hold D long enough to push into the east wall and verify clamping.
+    let k: u32 = 0
+    while (k < 240) {
+        arena_step(mut state, input, FIXED_DT_F32)
+        k += 1
+    }
+    assert arena_is_within_bounds(state)
+    assert p3d_abs(state.player.position.x - (ARENA_HALF_EXTENT - ARENA_PLAYER_RADIUS)) < 0.01
+}
+
+test "arena jump impulse and camera light setup" {
+    let state = arena_state_new()
+    let input = input_state_new()
+
+    // Settle player onto floor.
+    let i: u32 = 0
+    while (i < 45) {
+        arena_step(mut state, input, FIXED_DT_F32)
+        i += 1
+    }
+    assert state.player.is_grounded
+    let floor_y = state.player.position.y
+
+    // Trigger a single Space press edge for jumping.
+    input_inject_event(mut input, .KeyDown(.Space))
+    input_begin_frame(mut input)
+    arena_step(mut state, input, FIXED_DT_F32)
+    assert state.jump_count == 1
+    assert state.player.position.y > floor_y
+
+    // Camera tracks player and directional sun light shades the floor.
+    assert state.camera.desc.mode == .Perspective
+    assert state.camera.target == state.player.position
+    assert state.sun_light.kind == .Directional
+
+    let lit = arena_shade_floor(state, color4(0.5, 0.5, 0.5, 1.0))
+    assert lit.r > 0.1
+    assert lit.g > 0.1
+    assert lit.b > 0.1
+}
