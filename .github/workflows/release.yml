@@ -1,0 +1,99 @@
+name: Bone Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-verify:
+    name: Verify & build Linux binaries
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Clang 16+
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang curl
+
+      - name: Install Blood 0.0.28
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.28
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Verify Blood version
+        run: blood --version
+
+      - name: Run blood check, test, and lint
+        run: blood check && blood test && blood lint
+
+      - name: Build Linux release binaries
+        run: |
+          mkdir -p dist
+          blood build pong2d.main -o dist/bone-pong2d-linux-x86_64
+          blood build arena3d.main -o dist/bone-arena3d-linux-x86_64
+          ./dist/bone-pong2d-linux-x86_64
+          ./dist/bone-arena3d-linux-x86_64
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd dist
+          sha256sum bone-pong2d-linux-x86_64 bone-arena3d-linux-x86_64 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: bone-linux-x86_64
+          path: |
+            dist/bone-pong2d-linux-x86_64
+            dist/bone-arena3d-linux-x86_64
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: build-and-verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: bone-linux-x86_64
+          path: dist
+
+      - name: Verify checksums
+        run: |
+          cd dist
+          sha256sum -c SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              dist/bone-pong2d-linux-x86_64 \
+              dist/bone-arena3d-linux-x86_64 \
+              dist/SHA256SUMS.txt \
+              --clobber
+          else
+            gh release create "$TAG" \
+              dist/bone-pong2d-linux-x86_64 \
+              dist/bone-arena3d-linux-x86_64 \
+              dist/SHA256SUMS.txt \
+              --title "Bone $TAG" \
+              --generate-notes
+          fi
