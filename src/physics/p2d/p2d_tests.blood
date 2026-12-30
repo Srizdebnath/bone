@@ -191,3 +191,50 @@ test "p2d bit-identical determinism across repeated runs" {
     assert w1.bodies[1].velocity.x == w2.bodies[1].velocity.x
     assert w1.bodies[1].velocity.y == w2.bodies[1].velocity.y
 }
+
+test "p2d apply force, apply impulse, and vec2 cross product" {
+    assert p2d_vec2_cross(vec2(1.0, 0.0), vec2(0.0, 1.0)) == 1.0
+    assert p2d_vec2_cross(vec2(0.0, 1.0), vec2(1.0, 0.0)) == -1.0
+    assert p2d_vec2_cross(vec2(2.0, 3.0), vec2(4.0, 6.0)) == 0.0
+
+    let dyn_body = rigid_body2d_dynamic_circle(1, vec2(0.0, 0.0), 0.5, 2.0)
+    rigid_body2d_apply_force(mut dyn_body, vec2(10.0, 0.0))
+    rigid_body2d_apply_force(mut dyn_body, vec2(0.0, -4.0))
+    assert dyn_body.force.x == 10.0
+    assert dyn_body.force.y == -4.0
+
+    // Impulse scales by inv_mass (1 / 2.0 = 0.5).
+    rigid_body2d_apply_impulse(mut dyn_body, vec2(6.0, -8.0))
+    assert p2d_abs(dyn_body.velocity.x - 3.0) < 0.001
+    assert p2d_abs(dyn_body.velocity.y - (-4.0)) < 0.001
+
+    // Static bodies ignore forces and impulses.
+    let static_body = rigid_body2d_static_box(2, vec2(0.0, 0.0), 2.0, 2.0)
+    rigid_body2d_apply_force(mut static_body, vec2(100.0, 100.0))
+    rigid_body2d_apply_impulse(mut static_body, vec2(100.0, 100.0))
+    assert static_body.force.x == 0.0
+    assert static_body.velocity.x == 0.0
+}
+
+test "p2d batch joint solvers distance fixed and revolute" {
+    let anchor = rigid_body2d_static_circle(1, vec2(0.0, 0.0), 0.2)
+    let b_dist = rigid_body2d_dynamic_circle(2, vec2(5.0, 0.0), 0.2, 1.0)
+    let dist_bodies: Vec<RigidBody2D> = [anchor, b_dist]
+    let djs: Vec<DistanceJoint2D> = [distance_joint2d_new(0, 1, 2.0, 1.0)]
+    solve_distance_joints2d(mut dist_bodies, djs, 4)
+    assert p2d_abs(dist_bodies[1].position.x - 2.0) < 0.001
+
+    let b_fix = rigid_body2d_dynamic_box(3, vec2(3.0, 4.0), 0.5, 0.5, 1.0)
+    let fix_bodies: Vec<RigidBody2D> = [anchor, b_fix]
+    let fjs: Vec<FixedJoint2D> = [fixed_joint2d_new(0, 1, vec2(1.5, -0.5), 0.0)]
+    solve_fixed_joints2d(mut fix_bodies, fjs, 4)
+    assert p2d_abs(fix_bodies[1].position.x - 1.5) < 0.001
+    assert p2d_abs(fix_bodies[1].position.y - (-0.5)) < 0.001
+
+    let b_rev = rigid_body2d_dynamic_box(4, vec2(2.0, 2.0), 0.5, 0.5, 1.0)
+    let rev_bodies: Vec<RigidBody2D> = [anchor, b_rev]
+    let rjs: Vec<RevoluteJoint2D> = [revolute_joint2d_new(0, 1, vec2(0.5, 0.0), vec2(-0.5, 0.0))]
+    solve_revolute_joints2d(mut rev_bodies, rjs, 4)
+    assert p2d_abs((rev_bodies[1].position.x - 0.5) - 0.5) < 0.001
+    assert p2d_abs(rev_bodies[1].position.y) < 0.001
+}

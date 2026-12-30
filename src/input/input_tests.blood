@@ -118,8 +118,20 @@ test "gamepad deadzone clamping and normalization" {
     // Gamepad button edge detection and out-of-bounds safety.
     assert input_gamepad_button_down(s, 0, 1)
     assert input_gamepad_button_pressed(s, 0, 1)
+    assert !input_gamepad_button_released(s, 0, 1)
     assert !input_gamepad_button_down(s, 9, 1)
+    assert !input_gamepad_button_released(s, 9, 1)
     assert input_approx_eq(input_gamepad_axis(s, 9, 0), 0.0, 0.001)
+
+    // Releasing gamepad button fires released edge for exactly one frame.
+    input_inject_event(mut s, .GamepadButton(0, 1, false))
+    input_begin_frame(mut s)
+    assert !input_gamepad_button_down(s, 0, 1)
+    assert !input_gamepad_button_pressed(s, 0, 1)
+    assert input_gamepad_button_released(s, 0, 1)
+
+    input_begin_frame(mut s)
+    assert !input_gamepad_button_released(s, 0, 1)
 }
 
 test "multi-frame edge invariants and clear" {

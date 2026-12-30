@@ -239,3 +239,50 @@ test "p3d deterministic replay yields identical state" {
         i += 1
     }
 }
+
+test "p3d body type predicates, force, impulse, and impulse at point" {
+    let dyn_b = rigid_body_3d_new(1, .Dynamic, vec3(0.0, 0.0, 0.0), 2.0, .Sphere(1.0))
+    let stat_b = rigid_body_3d_new(2, .Static, vec3(0.0, 0.0, 0.0), 0.0, .Box(vec3(1.0, 1.0, 1.0)))
+    let kin_b = rigid_body_3d_new(3, .Kinematic, vec3(0.0, 0.0, 0.0), 0.0, .Capsule(0.5, 1.0))
+
+    assert rigid_body_3d_is_dynamic(dyn_b)
+    assert !rigid_body_3d_is_static(dyn_b)
+    assert !rigid_body_3d_is_kinematic(dyn_b)
+
+    assert rigid_body_3d_is_static(stat_b)
+    assert !rigid_body_3d_is_dynamic(stat_b)
+    assert !rigid_body_3d_is_kinematic(stat_b)
+
+    assert rigid_body_3d_is_kinematic(kin_b)
+    assert !rigid_body_3d_is_dynamic(kin_b)
+    assert !rigid_body_3d_is_static(kin_b)
+
+    // Force accumulation wakes dynamic body and ignores static/kinematic bodies.
+    dyn_b.is_awake = false
+    rigid_body_3d_apply_force(mut dyn_b, vec3(4.0, -2.0, 6.0))
+    assert dyn_b.is_awake
+    assert dyn_b.force_accum == vec3(4.0, -2.0, 6.0)
+
+    rigid_body_3d_apply_force(mut stat_b, vec3(10.0, 0.0, 0.0))
+    assert stat_b.force_accum == vec3(0.0, 0.0, 0.0)
+    rigid_body_3d_apply_force(mut kin_b, vec3(10.0, 0.0, 0.0))
+    assert kin_b.force_accum == vec3(0.0, 0.0, 0.0)
+
+    // Linear impulse scales by inv_mass (1 / 2.0 = 0.5).
+    dyn_b.is_awake = false
+    rigid_body_3d_apply_impulse(mut dyn_b, vec3(6.0, 0.0, -4.0))
+    assert dyn_b.is_awake
+    assert p3d_abs(dyn_b.linear_velocity.x - 3.0) < 0.001
+    assert p3d_abs(dyn_b.linear_velocity.z - (-2.0)) < 0.001
+
+    // Off-center impulse induces both linear velocity and angular velocity (r x J).
+    rigid_body_3d_apply_impulse_at_point(mut dyn_b, vec3(0.0, 2.0, 0.0), vec3(1.0, 0.0, 0.0))
+    assert p3d_abs(dyn_b.linear_velocity.y - 1.0) < 0.001
+    assert dyn_b.angular_velocity.z > 0.0
+
+    // Static body ignores impulses.
+    rigid_body_3d_apply_impulse(mut stat_b, vec3(10.0, 10.0, 10.0))
+    rigid_body_3d_apply_impulse_at_point(mut stat_b, vec3(0.0, 10.0, 0.0), vec3(1.0, 0.0, 0.0))
+    assert stat_b.linear_velocity == vec3(0.0, 0.0, 0.0)
+    assert stat_b.angular_velocity == vec3(0.0, 0.0, 0.0)
+}

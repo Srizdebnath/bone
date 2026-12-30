@@ -244,3 +244,73 @@ test "scene manager single active and additive scene loading" {
     assert !scene_manager_is_loaded(mgr, main_id)
     assert scene_manager_get_active_id(mgr) == level2
 }
+
+test "scene set transform, children listing, root objects, and command buffer clear" {
+    let sc = scene_new(scene_id_new(0), "ApiCoverage")
+    let root_a = scene_spawn(mut sc, "RootA")
+    let root_b = scene_spawn(mut sc, "RootB")
+    let child_1 = scene_spawn(mut sc, "Child1")
+    let child_2 = scene_spawn(mut sc, "Child2")
+
+    // Update transform and verify readback; reject stale handle.
+    let moved = transform_at(10.0, -3.5, 7.25)
+    match (scene_set_transform(mut sc, root_a, moved)) {
+        .Ok(ok) => { assert ok }
+        .Err(_) => { assert false }
+    }
+    match (scene_get_transform(sc, root_a)) {
+        .Ok(got) => {
+            assert got.position.x == 10.0
+            assert got.position.y == -3.5
+            assert got.position.z == 7.25
+        }
+        .Err(_) => { assert false }
+    }
+    match (scene_set_transform(mut sc, handle_invalid(), moved)) {
+        .Ok(_) => { assert false }
+        .Err(e) => { assert e.kind == .StaleHandle }
+    }
+
+    // Reparent children under root_a and verify scene_get_children and scene_root_objects.
+    match (scene_reparent(mut sc, child_1, root_a)) {
+        .Ok(_) => { assert true }
+        .Err(_) => { assert false }
+    }
+    match (scene_reparent(mut sc, child_2, root_a)) {
+        .Ok(_) => { assert true }
+        .Err(_) => { assert false }
+    }
+
+    match (scene_get_children(sc, root_a)) {
+        .Ok(kids) => {
+            assert kids.len() == 2
+            assert handle_same_slot(kids[0], child_1) || handle_same_slot(kids[1], child_1)
+            assert handle_same_slot(kids[0], child_2) || handle_same_slot(kids[1], child_2)
+        }
+        .Err(_) => { assert false }
+    }
+    match (scene_get_children(sc, handle_invalid())) {
+        .Ok(_) => { assert false }
+        .Err(e) => { assert e.kind == .StaleHandle }
+    }
+
+    let roots = scene_root_objects(sc)
+    assert roots.len() == 2
+    assert handle_same_slot(roots[0], root_a)
+    assert handle_same_slot(roots[1], root_b)
+
+    // command_buffer_clear drops queued commands without touching the scene.
+    let cb = command_buffer_new()
+    command_buffer_spawn(mut cb, "NeverSpawned")
+    command_buffer_destroy(mut cb, root_b)
+    assert command_buffer_len(cb) == 2
+
+    command_buffer_clear(mut cb)
+    assert command_buffer_is_empty(cb)
+    assert command_buffer_len(cb) == 0
+
+    let report = command_buffer_flush(mut cb, mut sc)
+    assert report.executed == 0
+    assert report.failed == 0
+    assert scene_alive_count(sc) == 4
+}
