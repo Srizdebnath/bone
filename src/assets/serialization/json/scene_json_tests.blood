@@ -2,7 +2,10 @@
 
 test "scene json encodes empty scene and validates schema version" {
     let scene: SceneData = scene_data_empty("EmptyWorld")
-    let json: str = scene_json_encode(scene)
+    let json: str = match (scene_json_encode(scene)) {
+        .Ok(s) => s
+        .Err(_e) => { assert false; "" }
+    }
     assert json == "{\"schema_version\":1,\"name\":\"EmptyWorld\",\"objects\":[],\"assets\":[]}"
 
     match (scene_json_validate_basic(json)) {
@@ -46,7 +49,10 @@ test "scene json encodes multi-object hierarchy with components and props" {
     scene.assets.push("textures/hero.png")
     scene.assets.push("audio/jump.wav")
 
-    let json: str = scene_json_encode(scene)
+    let json: str = match (scene_json_encode(scene)) {
+        .Ok(s) => s
+        .Err(_e) => { assert false; "" }
+    }
     assert json.contains("\"schema_version\":1")
     assert json.contains("\"name\":\"Level1\"")
     assert json.contains("\"id\":1,\"parent_id\":null")
@@ -66,11 +72,17 @@ test "scene json encodes multi-object hierarchy with components and props" {
 
 test "scene json escapes quotes backslashes and control characters" {
     let raw: str = "a\"b\\c\nd\re\tf"
-    let escaped: str = scene_json_escape(raw)
+    let escaped: str = match (scene_json_escape(raw)) {
+        .Ok(s) => s
+        .Err(_e) => { assert false; "" }
+    }
     assert escaped == "a\\\"b\\\\c\\nd\\re\\tf"
 
     let scene: SceneData = scene_data_empty("line1\n\"line2\"\\end")
-    let json: str = scene_json_encode(scene)
+    let json: str = match (scene_json_encode(scene)) {
+        .Ok(s) => s
+        .Err(_e) => { assert false; "" }
+    }
     assert json.contains("\"name\":\"line1\\n\\\"line2\\\"\\\\end\"")
 
     match (scene_json_validate_basic(json)) {
@@ -134,11 +146,17 @@ test "scene json wraps into bnsc envelope and round-trips with crc32 verificatio
     let obj: GameObjectData = game_object_data_default(7, "Crate")
     scene.objects.push(obj)
 
-    let expected_json: str = scene_json_encode(scene)
+    let expected_json: str = match (scene_json_encode(scene)) {
+        .Ok(s) => s
+        .Err(_e) => { assert false; "" }
+    }
     let expected_bytes: Vec<u8> = std.bytes.of_str(expected_json)
     let expected_crc: u32 = bnsc_crc32(expected_bytes)
 
-    let envelope: Vec<u8> = scene_json_to_bnsc_envelope(scene)
+    let envelope: Vec<u8> = match (scene_json_to_bnsc_envelope(scene)) {
+        .Ok(b) => b
+        .Err(_e) => { assert false; [] }
+    }
     assert envelope.len() == BNSC_HEADER_SIZE + expected_bytes.len()
 
     // Direct unwrap via bnsc_decode_envelope

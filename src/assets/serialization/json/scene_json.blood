@@ -60,14 +60,17 @@ fn scene_json_push_escaped(mut out: std.bytes.Bytes, text: str) {
 }
 
 /// Escapes a string for safe inclusion inside a JSON string literal (without outer quotes).
-pub fn scene_json_escape(text: str) -> str {
+pub fn scene_json_escape(text: str) -> Result<str, BoneError> {
     let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(text.len())
     scene_json_push_escaped(mut out, text)
-    try {
+    let escaped: str = try {
         out.to_str()?
     } catch {
-        _ => ""
+        _ => {
+            return .Err(bone_error_at(.InvalidJson, "scene_json", "invalid UTF-8 while escaping JSON string", 0))
+        }
     }
+    .Ok(escaped)
 }
 
 /// Appends a quoted JSON string literal to `out`.
@@ -200,7 +203,7 @@ fn scene_json_push_object(mut out: std.bytes.Bytes, obj: GameObjectData) {
 }
 
 /// Encodes a canonical SceneData IR into a deterministic JSON string.
-pub fn scene_json_encode(scene: SceneData) -> str {
+pub fn scene_json_encode(scene: SceneData) -> Result<str, BoneError> {
     let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(256)
     out.push_str("{\"schema_version\":")
     out.push_u64(scene.schema_version.to_u64())
@@ -223,11 +226,14 @@ pub fn scene_json_encode(scene: SceneData) -> str {
         scene_json_push_quoted(mut out, scene.assets[i])
     }
     out.push_str("]}")
-    try {
+    let json: str = try {
         out.to_str()?
     } catch {
-        _ => ""
+        _ => {
+            return .Err(bone_error_at(.InvalidJson, "scene_json", "invalid UTF-8 while encoding scene JSON", 0))
+        }
     }
+    .Ok(json)
 }
 
 /// Returns true if byte `b` is JSON ASCII whitespace (space, tab, LF, CR).
@@ -364,10 +370,13 @@ pub fn scene_json_validate_basic(text: str) -> Result<u16, BoneError> {
 }
 
 /// Encodes a SceneData IR as JSON and wraps the UTF-8 payload in a checksummed BNSC envelope.
-pub fn scene_json_to_bnsc_envelope(scene: SceneData) -> Vec<u8> {
-    let json: str = scene_json_encode(scene)
+pub fn scene_json_to_bnsc_envelope(scene: SceneData) -> Result<Vec<u8>, BoneError> {
+    let json: str = match (scene_json_encode(scene)) {
+        .Ok(s) => s
+        .Err(err) => { return .Err(err) }
+    }
     let payload: Vec<u8> = std.bytes.of_str(json)
-    bnsc_encode_envelope(1, payload)
+    .Ok(bnsc_encode_envelope(1, payload))
 }
 
 /// Decodes and validates a BNSC envelope containing a UTF-8 JSON scene payload.

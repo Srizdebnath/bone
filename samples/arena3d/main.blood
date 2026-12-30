@@ -2,5 +2,23 @@
 namespace arena3d
 
 pub fn main() -> u8 {
+    let state = arena_state_new()
+    let input = input_state_new()
+    let floor_base = color4(0.45, 0.5, 0.45, 1.0)
+
+    let frame: u32 = 0
+    while (frame < 10) {
+        input_begin_frame(mut input)
+        arena_step(mut state, input, FIXED_DT_F32)
+        if (!arena_is_within_bounds(state)) {
+            return 1
+        }
+        let _shaded = arena_shade_floor(state, floor_base)
+        frame += 1
+    }
+
+    if (state.frame_count != 10) {
+        return 1
+    }
     0
 }

@@ -2,5 +2,23 @@
 namespace pong2d
 
 pub fn main() -> u8 {
+    let state = pong_state_new()
+    let input = input_state_new()
+    let fb = framebuffer_new(PONG_FB_WIDTH, PONG_FB_HEIGHT)
+
+    let frame: u32 = 0
+    while (frame < 10) {
+        input_begin_frame(mut input)
+        pong_step(mut state, input, FIXED_DT_F32)
+        if (!pong_is_ball_in_court(state)) {
+            return 1
+        }
+        pong_render(state, mut fb)
+        frame += 1
+    }
+
+    if (state.frame_count != 10) {
+        return 1
+    }
     0
 }

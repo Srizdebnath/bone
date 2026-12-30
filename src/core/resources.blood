@@ -1,6 +1,6 @@
 // Bone Core — Backend-Agnostic Resource POD Types (FR-AST-007, Appendix D Q3/Q4)
 
-@derive(Eq)
+@derive(Copy, Eq)
 pub enum TextureFormat {
     Rgba8Unorm
     Rgba8Srgb

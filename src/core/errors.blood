@@ -1,7 +1,7 @@
 // Bone Core — Unified Error Types (FR-AST-008, NFR-REL-002, ADR-001 §1)
 // All load, import, serialization, and backend failures return typed errors.
 
-@derive(Eq)
+@derive(Copy, Eq)
 pub enum ErrorKind {
     InvalidArgument
     StaleHandle
@@ -28,7 +28,7 @@ pub struct BoneError {
 
 pub fn bone_error(kind: ErrorKind, subsystem: str, message: str) -> BoneError {
     BoneError {
-        kind: kind.clone()
+        kind: kind
         subsystem: subsystem.clone()
         message: message.clone()
         offset: 0
@@ -37,7 +37,7 @@ pub fn bone_error(kind: ErrorKind, subsystem: str, message: str) -> BoneError {
 
 pub fn bone_error_at(kind: ErrorKind, subsystem: str, message: str, offset: u64) -> BoneError {
     BoneError {
-        kind: kind.clone()
+        kind: kind
         subsystem: subsystem.clone()
         message: message.clone()
         offset: offset
