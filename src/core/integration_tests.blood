@@ -1,0 +1,387 @@
+// Bone WP-28 Cross-Subsystem Integration Tests (VER-002, FR-CORE-007, IF-006)
+// Exercises multiple Bone subsystems end-to-end in pure Blood 0.0.28 without mocks or C FFI.
+
+/// Summary returned by a deterministic dual-run EngineRuntime + 2D physics simulation.
+@derive(Copy, Eq)
+pub struct E2eSimSnapshot {
+    pub frame_index: u64
+    pub total_fixed_steps: u64
+    pub alive_count: u32
+    pub body0_px: f32
+    pub body0_py: f32
+    pub body0_vx: f32
+    pub body0_vy: f32
+    pub body1_px: f32
+    pub body1_py: f32
+    pub body1_vx: f32
+    pub body1_vy: f32
+}
+
+/// Checks whether an RGBA8 pixel differs from a reference clear color on any RGB channel.
+fn e2e_rgb_differs(a: Rgba8, b: Rgba8) -> bool {
+    a.r != b.r || a.g != b.g || a.b != b.b
+}
+
+/// Converts a live core Scene arena into a canonical SceneData IR snapshot.
+fn e2e_scene_to_data(scene: Scene) -> SceneData {
+    let data = scene_data_empty(scene.name)
+    let n: u64 = scene.objects.len()
+    for i in 0..n {
+        let h: Handle = slot_allocator_handle_at(scene.allocator, i.to_u32())
+        if (handle_is_valid(h)) {
+            let obj = scene.objects[i]
+            let parent_opt: Option<u32> = if (obj.parent == SLOT_NONE) {
+                .None
+            } else {
+                .Some(obj.parent)
+            }
+            data.objects.push(GameObjectData {
+                id: h.index
+                parent_id: parent_opt
+                name: obj.name.clone()
+                tag: obj.tag.clone()
+                active: obj.active
+                pos_x: obj.transform.position.x
+                pos_y: obj.transform.position.y
+                pos_z: obj.transform.position.z
+                rot_x: obj.transform.rotation.x
+                rot_y: obj.transform.rotation.y
+                rot_z: obj.transform.rotation.z
+                rot_w: obj.transform.rotation.w
+                scale_x: obj.transform.scale.x
+                scale_y: obj.transform.scale.y
+                scale_z: obj.transform.scale.z
+                components: []
+            })
+        }
+    }
+    data
+}
+
+/// Builds a deterministic interleaved stereo test clip with non-zero wave amplitude.
+fn e2e_make_test_clip(frames: u64, sample_rate: u32) -> AudioClipData {
+    let samples: Vec<f32> = []
+    for i in 0..frames {
+        let phase: u64 = i % 16
+        let s: f32 = if (phase < 8) {
+            0.25 + phase.to_f32() * 0.05
+        } else {
+            -0.25 - (phase - 8).to_f32() * 0.05
+        }
+        samples.push(s)
+        samples.push(s)
+    }
+    AudioClipData {
+        sample_rate: sample_rate
+        channels: 2
+        samples: samples
+    }
+}
+
+/// Runs a fixed-timestep EngineRuntime + 2D physics simulation with synthetic input events.
+fn e2e_run_deterministic_sim(frame_count: u32) -> E2eSimSnapshot {
+    let eng = engine_new_sim_only()
+    let _scene_id = scene_manager_load_single(mut eng.scenes, "DeterminismArena")
+
+    command_buffer_spawn_full(mut eng.commands, "Crate", "dynamic", transform_at(0.0, 5.0, 0.0))
+    command_buffer_spawn_full(mut eng.commands, "Ball", "dynamic", transform_at(2.0, 8.0, 0.0))
+
+    let bodies: Vec<RigidBody2D> = [
+        rigid_body2d_dynamic_box(1, vec2(0.0, 5.0), 0.5, 0.5, 1.0),
+        rigid_body2d_dynamic_circle(2, vec2(2.0, 8.0), 0.5, 2.0)
+    ]
+    let gravity = vec2(0.0, P2D_DEFAULT_GRAVITY_Y)
+    let dt_f64: f64 = 1.0 / 60.0
+    let dt_f32: f32 = engine_fixed_dt_f32()
+    let total_steps: u64 = 0
+
+    for f in 0..frame_count {
+        if (f == 10) {
+            input_inject_event(mut eng.input, .KeyDown(.Space))
+        }
+        if (f == 12) {
+            input_inject_event(mut eng.input, .KeyUp(.Space))
+        }
+
+        let report = engine_step(mut eng, dt_f64)
+
+        if (input_key_pressed(eng.input, .Space)) {
+            let b0 = bodies[0]
+            rigid_body2d_apply_impulse(mut b0, vec2(3.0, 6.0))
+            bodies[0] = b0
+        }
+
+        for _s in 0..report.fixed_steps {
+            physics2d_step_bodies(mut bodies, gravity, dt_f32)
+            total_steps += 1
+        }
+    }
+
+    let alive = scene_alive_count(eng.scenes.scenes[0])
+    E2eSimSnapshot {
+        frame_index: eng.time.frame_index
+        total_fixed_steps: total_steps
+        alive_count: alive
+        body0_px: bodies[0].position.x
+        body0_py: bodies[0].position.y
+        body0_vx: bodies[0].velocity.x
+        body0_vy: bodies[0].velocity.y
+        body1_px: bodies[1].position.x
+        body1_py: bodies[1].position.y
+        body1_vx: bodies[1].velocity.x
+        body1_vy: bodies[1].velocity.y
+    }
+}
+
+test "e2e obj parse to software 3d rasterizer to ppm p6 round trip" {
+    let obj_src = "# Centered front-facing quad\nv -0.6 -0.6 0.0\nv 0.6 -0.6 0.0\nv 0.6 0.6 0.0\nv -0.6 0.6 0.0\nvt 0.0 0.0\nvt 1.0 0.0\nvt 1.0 1.0\nvt 0.0 1.0\nvn 0.0 0.0 1.0\nf 1/1/1 2/2/1 3/3/1 4/4/1\n"
+
+    let mesh = match obj_parse(obj_src) {
+        .Ok(m) => m
+        .Err(e) => {
+            assert false
+            let _msg = e.message
+            return
+        }
+    }
+    // Quad fan-triangulates into 2 triangles (6 indices, 4 emitted corner vertices).
+    assert mesh.vertices.len() == 4
+    assert mesh.indices.len() == 6
+
+    let clear_col = rgba8(10, 12, 18, 255)
+    let fb = framebuffer_new(32, 32)
+    framebuffer_clear(mut fb, clear_col, 1.0)
+
+    let proj = sw3d_mat4_perspective(60.0, 1.0, 0.1, 100.0)
+    let view = sw3d_mat4_translation(0.0, 0.0, -2.0)
+    let mvp = sw3d_mat4_mul(proj, view)
+    let light = LightDesc {
+        kind: .Directional
+        color_r: 1.0
+        color_g: 0.95
+        color_b: 0.9
+        intensity: 1.0
+        range: 100.0
+        inner_cone_cos: 1.0
+        outer_cone_cos: 0.5
+    }
+    let albedo = color4(0.8, 0.3, 0.2, 1.0)
+    let ambient = color4(0.1, 0.1, 0.1, 1.0)
+    sw3d_rasterize_mesh(mut fb, mesh, mvp, albedo, ambient, light, vec3(0.0, 0.0, 1.0))
+
+    assert fb.stats.draw_calls == 1
+    assert fb.stats.triangles == 2
+    assert fb.stats.vertices == 6
+
+    let lit_count: u64 = 0
+    for py in 0..32 {
+        for px in 0..32 {
+            let p = framebuffer_get_pixel(fb, px.to_i32(), py.to_i32())
+            if (e2e_rgb_differs(p, clear_col)) {
+                lit_count += 1
+            }
+        }
+    }
+    assert lit_count > 100
+
+    let tex = TextureData {
+        width: fb.width
+        height: fb.height
+        format: .Rgba8Unorm
+        generate_mipmaps: false
+        pixels: fb.color.clone()
+        mipmaps: []
+    }
+    let ppm_bytes = match ppm_encode_rgba8(tex) {
+        .Ok(b) => b
+        .Err(e) => {
+            assert false
+            let _msg = e.message
+            return
+        }
+    }
+    assert ppm_bytes.len() > 10
+    assert ppm_bytes[0] == PPM_MAGIC_P
+    assert ppm_bytes[1] == PPM_MAGIC_6
+
+    let decoded = match ppm_decode(ppm_bytes) {
+        .Ok(t) => t
+        .Err(e) => {
+            assert false
+            let _msg = e.message
+            return
+        }
+    }
+    assert decoded.width == 32
+    assert decoded.height == 32
+    assert decoded.pixels.len() == 32 * 32 * 4
+
+    // Verify center pixel round-trips RGB identically and restores alpha = 255.
+    let center_src = framebuffer_get_pixel(fb, 16, 16)
+    let center_idx: u64 = (16 * 32 + 16) * 4
+    assert e2e_rgb_differs(center_src, clear_col)
+    assert decoded.pixels[center_idx] == center_src.r
+    assert decoded.pixels[center_idx + 1] == center_src.g
+    assert decoded.pixels[center_idx + 2] == center_src.b
+    assert decoded.pixels[center_idx + 3] == 255
+
+    // Corner pixel outside the quad remains at clear color with alpha = 255.
+    assert decoded.pixels[0] == clear_col.r
+    assert decoded.pixels[1] == clear_col.g
+    assert decoded.pixels[2] == clear_col.b
+    assert decoded.pixels[3] == 255
+}
+
+test "e2e engine scene command buffer json bnsc json round trip" {
+    let eng = engine_new_headless()
+    let scene_id = scene_manager_load_single(mut eng.scenes, "IntegrationLevel")
+    assert scene_id_is_valid(scene_id)
+
+    command_buffer_spawn_full(mut eng.commands, "Player", "actor", transform_at(1.0, 2.0, 3.0))
+    command_buffer_spawn_full(mut eng.commands, "CameraRig", "camera", transform_at(0.0, 4.0, -6.0))
+    command_buffer_spawn_full(mut eng.commands, "Crate", "prop", transform_at(-2.5, 0.5, 1.5))
+
+    let report = engine_step(mut eng, 0.0166667)
+    assert report.frame_index == 1
+    assert report.flushed_commands == 3
+    assert command_buffer_is_empty(eng.commands)
+    assert scene_alive_count(eng.scenes.scenes[0]) == 3
+
+    let scene_ir = e2e_scene_to_data(eng.scenes.scenes[0])
+    scene_ir.assets.push("meshes/crate.obj")
+    assert scene_ir.objects.len() == 3
+
+    // SceneData -> JSON
+    let json_text = match scene_json_encode(scene_ir) {
+        .Ok(s) => s
+        .Err(e) => {
+            assert false
+            let _msg = e.message
+            return
+        }
+    }
+    let ver = match scene_json_validate_basic(json_text) {
+        .Ok(v) => v
+        .Err(e) => {
+            assert false
+            let _msg = e.message
+            return
+        }
+    }
+    assert ver == SCENE_SCHEMA_VERSION
+
+    // JSON -> BNSC binary envelope
+    let bnsc_bytes = bnsc_encode_envelope(1, std.bytes.of_str(json_text))
+    assert bnsc_bytes.len() > BNSC_HEADER_SIZE
+
+    // BNSC -> JSON
+    let roundtrip_json = match scene_json_from_bnsc_envelope(bnsc_bytes) {
+        .Ok(s) => s
+        .Err(e) => {
+            assert false
+            let _msg = e.message
+            return
+        }
+    }
+    assert roundtrip_json == json_text
+
+    // JSON -> SceneData
+    let decoded = match scene_json_decode(roundtrip_json) {
+        .Ok(d) => d
+        .Err(e) => {
+            assert false
+            let _msg = e.message
+            return
+        }
+    }
+    assert decoded.schema_version == SCENE_SCHEMA_VERSION
+    assert decoded.name == "IntegrationLevel"
+    assert decoded.objects.len() == 3
+    assert decoded.objects[0].name == "Player"
+    assert decoded.objects[0].tag == "actor"
+    assert decoded.objects[0].active
+    assert decoded.objects[0].pos_x == 1.0
+    assert decoded.objects[0].pos_y == 2.0
+    assert decoded.objects[0].pos_z == 3.0
+    assert decoded.objects[1].name == "CameraRig"
+    assert decoded.objects[1].tag == "camera"
+    assert decoded.objects[2].name == "Crate"
+    assert decoded.objects[2].tag == "prop"
+    assert decoded.assets.len() == 1
+    assert decoded.assets[0] == "meshes/crate.obj"
+}
+
+test "e2e engine input audio mixer recording output pipeline" {
+    let eng = engine_new_headless()
+    let clip_id = asset_id_from_path("audio/sfx_jump.wav")
+    let clip = e2e_make_test_clip(64, AUDIO_DEFAULT_SAMPLE_RATE)
+    let src_2d = audio_source_2d(clip_id, 0.75, false, false)
+    let src_3d = audio_source_3d(clip_id, vec3(8.0, 0.0, 0.0), 1.5, 1.0, 20.0, false, false)
+
+    // Inject synthetic jump key press and advance engine one frame.
+    input_inject_event(mut eng.input, .KeyDown(.Space))
+    let report = engine_step(mut eng, 0.0166667)
+    assert report.frame_index == 1
+    assert input_key_pressed(eng.input, .Space)
+
+    // Start both sources in response to the pressed input edge.
+    audio_source_play(mut src_2d)
+    audio_source_play(mut src_3d)
+    assert src_2d.state == .Playing
+    assert src_3d.state == .Playing
+
+    // Mix both 2D and 3D sources into a stereo buffer and verify clamping & spatial panning.
+    let frames: u64 = 64
+    let mix_buf: Vec<f32> = Vec.filled(frames * 2, 0.0)
+    audio_mix_source_into(eng.audio, mut src_2d, clip, mut mix_buf, frames)
+    audio_mix_source_into(eng.audio, mut src_3d, clip, mut mix_buf, frames)
+
+    let sink = recording_audio_output_new(eng.audio.sample_rate, 2)
+    recording_audio_output_write(mut sink, mix_buf)
+
+    assert sink.submitted_buffers == 1
+    assert recording_audio_output_frame_count(sink) == frames
+    let peak = recording_audio_output_peak(sink)
+    assert peak > 0.0
+    assert peak <= 1.0
+
+    for i in 0..sink.samples.len() {
+        let s = sink.samples[i]
+        assert s >= -1.0
+        assert s <= 1.0
+    }
+
+    // Isolate the right-side 3D source to verify positive stereo pan favors right channel.
+    let pan_buf: Vec<f32> = Vec.filled(frames * 2, 0.0)
+    audio_source_stop(mut src_3d)
+    audio_source_play(mut src_3d)
+    audio_mix_source_into(eng.audio, mut src_3d, clip, mut pan_buf, frames)
+    let abs_l: f32 = if (pan_buf[0] < 0.0) { -pan_buf[0] } else { pan_buf[0] }
+    let abs_r: f32 = if (pan_buf[1] < 0.0) { -pan_buf[1] } else { pan_buf[1] }
+    assert abs_r > abs_l
+}
+
+test "e2e deterministic dual run engine and physics2d snapshot" {
+    let run_a = e2e_run_deterministic_sim(60)
+    let run_b = e2e_run_deterministic_sim(60)
+
+    assert run_a.frame_index == 60
+    assert run_a.total_fixed_steps == 60
+    assert run_a.alive_count == 2
+    // Verify simulation actually integrated gravity and horizontal impulse.
+    assert run_a.body0_px > 0.0
+    assert run_a.body1_py < 8.0
+
+    // Bit-identical final state across independent dual runs.
+    assert run_a.frame_index == run_b.frame_index
+    assert run_a.total_fixed_steps == run_b.total_fixed_steps
+    assert run_a.alive_count == run_b.alive_count
+    assert run_a.body0_px == run_b.body0_px
+    assert run_a.body0_py == run_b.body0_py
+    assert run_a.body0_vx == run_b.body0_vx
+    assert run_a.body0_vy == run_b.body0_vy
+    assert run_a.body1_px == run_b.body1_px
+    assert run_a.body1_py == run_b.body1_py
+    assert run_a.body1_vx == run_b.body1_vx
+    assert run_a.body1_vy == run_b.body1_vy
+}
